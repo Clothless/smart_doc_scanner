@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../models/frame_detection_result.dart';
 import '../models/normalized_quad.dart';
 
@@ -31,10 +33,13 @@ class StabilitySnapshot {
 class StabilityTracker {
   /// Creates a [StabilityTracker].
   StabilityTracker({
-    this.smoothingFactor = 0.38,
-    this.maxSteadyDisplacement = 0.028,
-    this.steadyDuration = const Duration(milliseconds: 750),
+    this.smoothingFactor = 0.30,
+    this.maxSteadyDisplacement = 0.020,
+    this.steadyDuration = const Duration(milliseconds: 1500),
     this.maxMissedFramesGrace = 4,
+    this.minSteadyFrames = 8,
+    this.warmupDuration = const Duration(milliseconds: 700),
+    this.minConfidenceForAutoCapture = 0.48,
   });
 
   /// EMA weight (`0.0..1.0`) applied to incoming detections (`higher` = faster response).
@@ -51,9 +56,22 @@ class StabilityTracker {
   /// smoothed overlay quad.
   final int maxMissedFramesGrace;
 
+  /// Minimum consecutive steady frames required before auto-capture fires.
+  final int minSteadyFrames;
+
+  /// Grace period after [reset] or initial stream start before auto-capture
+  /// countdown begins accumulating, giving camera autofocus time to settle.
+  final Duration warmupDuration;
+
+  /// Minimum quadrilateral confidence score (`0.0..1.0`) required to count
+  /// toward auto-capture stability.
+  final double minConfidenceForAutoCapture;
+
   NormalizedQuad? _smoothedQuad;
   NormalizedQuad? _anchorQuad;
+  DateTime? _sessionStartTime;
   DateTime? _steadyStartTime;
+  int _steadyFrameCount = 0;
   int _missedFrames = 0;
   bool _hasTriggeredCurrentLock = false;
 
@@ -61,7 +79,9 @@ class StabilityTracker {
   void reset() {
     _smoothedQuad = null;
     _anchorQuad = null;
+    _sessionStartTime = null;
     _steadyStartTime = null;
+    _steadyFrameCount = 0;
     _missedFrames = 0;
     _hasTriggeredCurrentLock = false;
   }
@@ -74,12 +94,14 @@ class StabilityTracker {
     DateTime? now,
   }) {
     final timestamp = now ?? DateTime.now();
+    _sessionStartTime ??= timestamp;
     final detected = detection.quad;
 
     if (detected == null) {
       _missedFrames++;
       _steadyStartTime = null;
       _anchorQuad = null;
+      _steadyFrameCount = 0;
       if (_missedFrames > maxMissedFramesGrace) {
         _smoothedQuad = null;
         _hasTriggeredCurrentLock = false;
@@ -102,20 +124,28 @@ class StabilityTracker {
       _smoothedQuad = _smoothedQuad!.lerp(detected, smoothingFactor);
     }
 
+    final isBlurry = detection.sharpnessScore < minSharpnessScore;
+    final lowConfidence = detection.confidence < minConfidenceForAutoCapture;
+    final inWarmup =
+        timestamp.difference(_sessionStartTime!) < warmupDuration;
+
     if (!autoCaptureEnabled ||
-        detection.sharpnessScore < minSharpnessScore ||
-        _hasTriggeredCurrentLock) {
-      if (detection.sharpnessScore < minSharpnessScore) {
-        _steadyStartTime = null;
-        _anchorQuad = null;
-      }
+        _hasTriggeredCurrentLock ||
+        isBlurry ||
+        lowConfidence ||
+        inWarmup) {
+      _steadyStartTime = null;
+      _anchorQuad = null;
+      _steadyFrameCount = 0;
       return StabilitySnapshot(
         smoothedQuad: _smoothedQuad,
         steadyProgress: 0.0,
         shouldTriggerAutoCapture: false,
-        effectiveHint: detection.sharpnessScore < minSharpnessScore
+        effectiveHint: isBlurry
             ? ScanGuidanceHint.holdStillBlur
-            : detection.hint,
+            : (inWarmup || lowConfidence
+                ? ScanGuidanceHint.holdSteady
+                : detection.hint),
       );
     }
 
@@ -124,19 +154,25 @@ class StabilityTracker {
             maxSteadyDisplacement) {
       _anchorQuad = _smoothedQuad;
       _steadyStartTime = timestamp;
+      _steadyFrameCount = 1;
       return StabilitySnapshot(
         smoothedQuad: _smoothedQuad,
-        steadyProgress: 0.05,
+        steadyProgress: 0.04,
         shouldTriggerAutoCapture: false,
         effectiveHint: ScanGuidanceHint.holdSteady,
       );
     }
 
+    _steadyFrameCount++;
     final elapsedMs = timestamp.difference(_steadyStartTime!).inMilliseconds;
     final targetMs = steadyDuration.inMilliseconds <= 0
         ? 1
         : steadyDuration.inMilliseconds;
-    final progress = (elapsedMs / targetMs).clamp(0.0, 1.0);
+    final timeProgress = (elapsedMs / targetMs).clamp(0.0, 1.0);
+    final frameProgress = minSteadyFrames <= 1
+        ? 1.0
+        : (_steadyFrameCount / minSteadyFrames).clamp(0.0, 1.0);
+    final progress = math.min(timeProgress, frameProgress);
 
     if (progress >= 1.0) {
       _hasTriggeredCurrentLock = true;

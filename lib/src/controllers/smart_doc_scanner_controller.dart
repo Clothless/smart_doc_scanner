@@ -146,6 +146,9 @@ class SmartDocScannerController extends ChangeNotifier {
       }
 
       await controller.setFlashMode(FlashMode.off);
+      try {
+        await controller.setFocusMode(FocusMode.auto);
+      } catch (_) {}
       _isInitialized = true;
       notifyListeners();
 

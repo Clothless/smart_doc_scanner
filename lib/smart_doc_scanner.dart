@@ -90,7 +90,7 @@ class SmartDocScanner {
   static Future<ScannedDocument> scanBytes(
     Uint8List imageBytes, {
     DocumentType documentType = DocumentType.auto,
-    ScanFilterType filter = ScanFilterType.magicColor,
+    ScanFilterType filter = ScanFilterType.enhanced,
     bool autoCrop = true,
     NormalizedQuad? overrideQuad,
     NormalizedQuad? hintQuad,

@@ -194,71 +194,107 @@ void main() {
   });
 
   group('StabilityTracker', () {
-    test('triggers auto-capture once steady duration elapses and only once per lock', () {
+    test(
+        'respects warmup, sharpness, confidence, steady frames, and steady duration before auto-capturing once',
+        () {
       final tracker = StabilityTracker(
         steadyDuration: const Duration(milliseconds: 500),
+        warmupDuration: const Duration(milliseconds: 300),
+        minSteadyFrames: 4,
       );
       final quad = NormalizedQuad.defaultInset(0.12);
       final baseTime = DateTime(2026, 12, 4, 12);
 
-      FrameDetectionResult makeRes({double sharpness = 35.0}) =>
+      FrameDetectionResult makeRes({
+        double sharpness = 35.0,
+        double confidence = 0.85,
+      }) =>
           FrameDetectionResult(
             quad: quad,
-            confidence: 0.85,
+            confidence: confidence,
             sharpnessScore: sharpness,
             meanBrightness: 140.0,
             hint: ScanGuidanceHint.holdSteady,
             processingTimeMs: 4,
           );
 
-      // Blurry frame should not advance steady progress.
-      final blurry = tracker.update(
-        makeRes(sharpness: 5.0),
+      // Frame within warmup window must not start countdown.
+      final warmup = tracker.update(
+        makeRes(),
         autoCaptureEnabled: true,
         minSharpnessScore: 18.0,
         now: baseTime,
       );
+      expect(warmup.steadyProgress, equals(0.0));
+      expect(warmup.shouldTriggerAutoCapture, isFalse);
+
+      // Blurry frame after warmup should not advance steady progress.
+      final blurry = tracker.update(
+        makeRes(sharpness: 5.0),
+        autoCaptureEnabled: true,
+        minSharpnessScore: 18.0,
+        now: baseTime.add(const Duration(milliseconds: 350)),
+      );
       expect(blurry.steadyProgress, equals(0.0));
       expect(blurry.effectiveHint, equals(ScanGuidanceHint.holdStillBlur));
 
-      // First sharp frame starts countdown.
-      final s1 = tracker.update(
-        makeRes(),
-        autoCaptureEnabled: true,
-        minSharpnessScore: 18.0,
-        now: baseTime.add(const Duration(milliseconds: 100)),
-      );
-      expect(s1.shouldTriggerAutoCapture, isFalse);
-      expect(s1.steadyProgress, greaterThan(0.0));
-
-      // Midway frame (~300ms elapsed).
-      final s2 = tracker.update(
-        makeRes(),
+      // Low-confidence frame resets countdown.
+      final lowConf = tracker.update(
+        makeRes(confidence: 0.30),
         autoCaptureEnabled: true,
         minSharpnessScore: 18.0,
         now: baseTime.add(const Duration(milliseconds: 400)),
       );
-      expect(s2.shouldTriggerAutoCapture, isFalse);
-      expect(s2.steadyProgress, closeTo(0.6, 0.05));
+      expect(lowConf.steadyProgress, equals(0.0));
+      expect(lowConf.shouldTriggerAutoCapture, isFalse);
 
-      // Completion frame (600ms >= 500ms).
+      // First sharp high-confidence frame after warmup anchors the steady lock.
+      final s1 = tracker.update(
+        makeRes(),
+        autoCaptureEnabled: true,
+        minSharpnessScore: 18.0,
+        now: baseTime.add(const Duration(milliseconds: 450)),
+      );
+      expect(s1.shouldTriggerAutoCapture, isFalse);
+      expect(s1.steadyProgress, greaterThan(0.0));
+
+      // Second steady frame after full steadyDuration still waits for minSteadyFrames (4).
+      final s2 = tracker.update(
+        makeRes(),
+        autoCaptureEnabled: true,
+        minSharpnessScore: 18.0,
+        now: baseTime.add(const Duration(milliseconds: 1000)),
+      );
+      expect(s2.shouldTriggerAutoCapture, isFalse);
+      expect(s2.steadyProgress, closeTo(0.5, 0.05));
+
+      // Third steady frame.
       final s3 = tracker.update(
         makeRes(),
         autoCaptureEnabled: true,
         minSharpnessScore: 18.0,
-        now: baseTime.add(const Duration(milliseconds: 650)),
+        now: baseTime.add(const Duration(milliseconds: 1050)),
       );
-      expect(s3.shouldTriggerAutoCapture, isTrue);
-      expect(s3.steadyProgress, equals(1.0));
+      expect(s3.shouldTriggerAutoCapture, isFalse);
 
-      // Subsequent frame on same lock must not re-fire shutter.
+      // Fourth steady frame (minSteadyFrames=4 and >=500ms elapsed) triggers capture.
       final s4 = tracker.update(
         makeRes(),
         autoCaptureEnabled: true,
         minSharpnessScore: 18.0,
-        now: baseTime.add(const Duration(milliseconds: 800)),
+        now: baseTime.add(const Duration(milliseconds: 1100)),
       );
-      expect(s4.shouldTriggerAutoCapture, isFalse);
+      expect(s4.shouldTriggerAutoCapture, isTrue);
+      expect(s4.steadyProgress, equals(1.0));
+
+      // Subsequent frame on same lock must not re-fire shutter.
+      final s5 = tracker.update(
+        makeRes(),
+        autoCaptureEnabled: true,
+        minSharpnessScore: 18.0,
+        now: baseTime.add(const Duration(milliseconds: 1200)),
+      );
+      expect(s5.shouldTriggerAutoCapture, isFalse);
     });
   });
 
@@ -352,6 +388,119 @@ void main() {
       expect(bw.bytes[shadowInkIdx], lessThan(30));
     });
 
+    test('Auto Enhance suppresses direct-light glare while preserving text contrast',
+        () {
+      const w = 120;
+      const h = 120;
+      final bytes = Uint8List(w * h * 4);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          // Normal paper (185) with a bright direct-light glare hotspot on right half.
+          final inGlare = x >= 65 && x <= 112 && y >= 20 && y <= 100;
+          final isFaintGlareText =
+              inGlare && x >= 82 && x <= 96 && y >= 55 && y <= 63;
+          final val = isFaintGlareText ? 210 : (inGlare ? 248 : 185);
+          final idx = (y * w + x) * 4;
+          bytes[idx] = val;
+          bytes[idx + 1] = val;
+          bytes[idx + 2] = val;
+          bytes[idx + 3] = 255;
+        }
+      }
+
+      final enhanced = ImageFilters.apply(
+        RgbaBuffer(bytes: bytes, width: w, height: h),
+        ScanFilterType.enhanced,
+      );
+
+      final glareBg = enhanced.bytes[(35 * w + 88) * 4];
+      final glareText = enhanced.bytes[(59 * w + 88) * 4];
+      expect(glareBg, lessThan(242));
+      expect(glareBg - glareText, greaterThan(28));
+    });
+
+    test('Auto Enhance sharpens blurred edges without amplifying flat-region noise',
+        () {
+      const w = 100;
+      const h = 100;
+      final bytes = Uint8List(w * h * 4);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          int val;
+          if (y >= 20 && y <= 32) {
+            // Soft blurred ramp from 210 down to 70 across x=48..52.
+            if (x <= 47) {
+              val = 210;
+            } else if (x == 48) {
+              val = 185;
+            } else if (x == 49) {
+              val = 155;
+            } else if (x == 50) {
+              val = 120;
+            } else if (x == 51) {
+              val = 90;
+            } else {
+              val = 70;
+            }
+          } else {
+            // Flat paper region with tiny +/-2 sensor noise.
+            val = 200 + (((x + y) % 2 == 0) ? 2 : -2);
+          }
+          final idx = (y * w + x) * 4;
+          bytes[idx] = val;
+          bytes[idx + 1] = val;
+          bytes[idx + 2] = val;
+          bytes[idx + 3] = 255;
+        }
+      }
+
+      final src = RgbaBuffer(bytes: bytes, width: w, height: h);
+      final enhanced = ImageFilters.apply(src, ScanFilterType.enhanced);
+
+      // Edge transition steepness (x=48 vs x=51 at y=26) must sharpen.
+      final origStep =
+          bytes[(26 * w + 48) * 4] - bytes[(26 * w + 51) * 4];
+      final enhStep =
+          enhanced.bytes[(26 * w + 48) * 4] - enhanced.bytes[(26 * w + 51) * 4];
+      expect(enhStep, greaterThan(origStep));
+
+      // Flat noise oscillation (x=15 vs x=16 at y=75) must stay suppressed (<= 6).
+      final flatDiff = (enhanced.bytes[(75 * w + 15) * 4] -
+              enhanced.bytes[(75 * w + 16) * 4])
+          .abs();
+      expect(flatDiff, lessThanOrEqualTo(6));
+    });
+
+    test('Auto Enhance preserves colored stamps and portraits without blowing out',
+        () {
+      const w = 100;
+      const h = 100;
+      final bytes = Uint8List(w * h * 4);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final inTealBand = x >= 20 && x <= 80 && y >= 20 && y <= 50;
+          final idx = (y * w + x) * 4;
+          bytes[idx] = inTealBand ? 24 : 210;
+          bytes[idx + 1] = inTealBand ? 128 : 212;
+          bytes[idx + 2] = inTealBand ? 118 : 215;
+          bytes[idx + 3] = 255;
+        }
+      }
+
+      final enhanced = ImageFilters.apply(
+        RgbaBuffer(bytes: bytes, width: w, height: h),
+        ScanFilterType.enhanced,
+      );
+
+      const bandIdx = (35 * w + 50) * 4;
+      final r = enhanced.bytes[bandIdx];
+      final g = enhanced.bytes[bandIdx + 1];
+      final b = enhanced.bytes[bandIdx + 2];
+      expect(g, greaterThan(r + 60));
+      expect(b, greaterThan(r + 50));
+      expect(g, lessThan(220));
+    });
+
     test('Headless SmartDocScanner.scanBytes processes JPEG end-to-end', () async {
       final canvasImg = img.Image(width: 300, height: 400);
       img.fill(canvasImg, color: img.ColorRgb8(25, 30, 38));
@@ -416,6 +565,9 @@ void main() {
     test('ScannerConfig defaults and named presets match intended flows', () {
       const defaults = ScannerConfig();
       expect(defaults.autoCrop, isTrue);
+      expect(defaults.autoCaptureSteadyDuration,
+          equals(const Duration(milliseconds: 1500)));
+      expect(defaults.defaultFilter, equals(ScanFilterType.enhanced));
       expect(defaults.showPerspectiveCrop, isFalse);
       expect(defaults.showPreview, isFalse);
       expect(defaults.requiresEditorScreen, isFalse);
@@ -426,7 +578,7 @@ void main() {
       expect(ekyc.autoCrop, isTrue);
       expect(ekyc.showPerspectiveCrop, isFalse);
       expect(ekyc.showPreview, isFalse);
-      expect(ekyc.defaultFilter, equals(ScanFilterType.original));
+      expect(ekyc.defaultFilter, equals(ScanFilterType.enhanced));
       expect(ekyc.requiresEditorScreen, isFalse);
 
       const direct = ScannerConfig.directDocument(autoCrop: false);

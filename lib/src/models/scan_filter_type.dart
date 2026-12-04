@@ -3,6 +3,11 @@ enum ScanFilterType {
   /// Unmodified true-color perspective-corrected scan.
   original('Original'),
 
+  /// Non-destructive document enhancement that gently reduces mild blur,
+  /// suppresses direct-light glare hotspots, balances shadows, and preserves
+  /// natural colors and ID portraits.
+  enhanced('Auto Enhance'),
+
   /// Illumination-normalized color enhancement that whitens shadowed paper
   /// backgrounds while keeping ink, photos, and stamps vivid.
   magicColor('Magic Color'),

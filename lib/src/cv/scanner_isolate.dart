@@ -274,7 +274,7 @@ class DocumentImageProcessor {
   static Future<ScannedDocument> scanBytes(
     Uint8List encodedBytes, {
     DocumentType documentType = DocumentType.auto,
-    ScanFilterType filter = ScanFilterType.magicColor,
+    ScanFilterType filter = ScanFilterType.enhanced,
     bool autoCrop = true,
     NormalizedQuad? overrideQuad,
     NormalizedQuad? hintQuad,

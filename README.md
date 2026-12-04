@@ -16,8 +16,8 @@ Built without custom native C++/OpenCV binaries — combining Flutter's official
   - **Full Studio Mode**: Both interactive 4-point cropping + preview/filter studio (`ScannerConfig.interactive()`).
 - **Real-Time Edge & Quad Detection**: Runs in a background `Isolate` with automatic frame-dropping for smooth 60 FPS camera previews.
 - **Paper, ID Cards, Passports & Receipts**: Specialized `DocumentType` presets (`auto`, `document`, `idCard` ISO ID-1, `passport` ISO ID-3, `receipt`) including 4-line corner reconstruction for **rounded-corner ID cards & passports**.
-- **Hands-Free Auto-Shutter**: Exponential Moving Average (EMA) corner stabilization + Laplacian blur rejection automatically snaps the photo once held steady.
-- **Integral-Image Document Filters**: `Original`, `Magic Color`, `Grayscale`, and adaptive Sauvola `Black & White`.
+- **Hands-Free Auto-Shutter**: Exponential Moving Average (EMA) corner stabilization + warmup settling + Laplacian blur rejection waits until the document is steadily framed (`1.5s` default) before snapping.
+- **Integral-Image Document Filters**: `Original`, `Auto Enhance` (non-destructive anti-blur, direct-light glare reduction, and gentle shadow balance), `Magic Color`, `Grayscale`, and adaptive Sauvola `Black & White`.
 
 ---
 
