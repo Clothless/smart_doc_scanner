@@ -111,6 +111,7 @@ class PerspectiveTransformer {
 
     final out = Uint8List(dstW * dstH * 4);
     final srcBytes = source.bytes;
+    final srcRowStride = srcW * 4;
     final invW = dstW > 1 ? 1.0 / (dstW - 1) : 0.0;
     final invH = dstH > 1 ? 1.0 / (dstH - 1) : 0.0;
     final maxSrcX = srcW - 1.001;
@@ -128,24 +129,34 @@ class PerspectiveTransformer {
         final denom = g * u + hvPlus1;
         final invDenom = denom.abs() > 1e-9 ? 1.0 / denom : 1.0;
 
-        final srcX = ((a * u + bvPlusC) * invDenom).clamp(0.0, maxSrcX);
-        final srcY = ((d * u + evPlusF) * invDenom).clamp(0.0, maxSrcY);
+        var srcX = (a * u + bvPlusC) * invDenom;
+        if (srcX < 0.0) {
+          srcX = 0.0;
+        } else if (srcX > maxSrcX) {
+          srcX = maxSrcX;
+        }
+        var srcY = (d * u + evPlusF) * invDenom;
+        if (srcY < 0.0) {
+          srcY = 0.0;
+        } else if (srcY > maxSrcY) {
+          srcY = maxSrcY;
+        }
 
-        // Bilinear interpolation across the 2x2 source pixel neighborhood.
-        final ix = srcX.floor();
-        final iy = srcY.floor();
-        final fx = srcX - ix;
-        final fy = srcY - iy;
-        final oneMinusFx = 1.0 - fx;
-        final oneMinusFy = 1.0 - fy;
+        // Fast 8-bit fixed-point bilinear interpolation across 2x2 neighborhood.
+        final ix = srcX.toInt();
+        final iy = srcY.toInt();
+        final fx = ((srcX - ix) * 256.0).toInt();
+        final fy = ((srcY - iy) * 256.0).toInt();
+        final invFx = 256 - fx;
+        final invFy = 256 - fy;
 
-        final w00 = oneMinusFx * oneMinusFy;
-        final w10 = fx * oneMinusFy;
-        final w01 = oneMinusFx * fy;
+        final w00 = invFx * invFy;
+        final w10 = fx * invFy;
+        final w01 = invFx * fy;
         final w11 = fx * fy;
 
-        final row0 = iy * srcW * 4;
-        final row1 = (iy + 1) * srcW * 4;
+        final row0 = iy * srcRowStride;
+        final row1 = row0 + srcRowStride;
         final i00 = row0 + ix * 4;
         final i10 = i00 + 4;
         final i01 = row1 + ix * 4;
@@ -154,21 +165,21 @@ class PerspectiveTransformer {
         out[outIdx] = (srcBytes[i00] * w00 +
                 srcBytes[i10] * w10 +
                 srcBytes[i01] * w01 +
-                srcBytes[i11] * w11)
-            .round()
-            .clamp(0, 255);
+                srcBytes[i11] * w11 +
+                32768) >>
+            16;
         out[outIdx + 1] = (srcBytes[i00 + 1] * w00 +
                 srcBytes[i10 + 1] * w10 +
                 srcBytes[i01 + 1] * w01 +
-                srcBytes[i11 + 1] * w11)
-            .round()
-            .clamp(0, 255);
+                srcBytes[i11 + 1] * w11 +
+                32768) >>
+            16;
         out[outIdx + 2] = (srcBytes[i00 + 2] * w00 +
                 srcBytes[i10 + 2] * w10 +
                 srcBytes[i01 + 2] * w01 +
-                srcBytes[i11 + 2] * w11)
-            .round()
-            .clamp(0, 255);
+                srcBytes[i11 + 2] * w11 +
+                32768) >>
+            16;
         out[outIdx + 3] = 255;
         outIdx += 4;
       }
@@ -177,6 +188,171 @@ class PerspectiveTransformer {
     final warped = RgbaBuffer(bytes: out, width: dstW, height: dstH);
     final turns = ((rotationQuarterTurns % 4) + 4) % 4;
     return turns == 0 ? warped : rotateQuarterTurns(warped, turns);
+  }
+
+  /// Conservatively trims thin residual desk/background slivers along the
+  /// borders of an auto-warped document [warped] while preserving colored
+  /// headers/banners and interior content.
+  static RgbaBuffer trimBackgroundBorders(
+    RgbaBuffer warped, {
+    DocumentType documentType = DocumentType.auto,
+  }) {
+    final w = warped.width;
+    final h = warped.height;
+    if (w < 64 || h < 64) return warped;
+
+    final bytes = warped.bytes;
+    final stepX = math.max(1, w ~/ 40);
+    final stepY = math.max(1, h ~/ 40);
+    final xStart = (w * 0.20).round();
+    final xEnd = (w * 0.80).round();
+    final yStart = (h * 0.20).round();
+    final yEnd = (h * 0.80).round();
+
+    final lumaSamples = <int>[];
+    final sampleR = <int>[];
+    final sampleG = <int>[];
+    final sampleB = <int>[];
+    final sampleC = <int>[];
+
+    for (var y = yStart; y < yEnd; y += stepY) {
+      final row = y * w * 4;
+      for (var x = xStart; x < xEnd; x += stepX) {
+        final p = row + x * 4;
+        final r = bytes[p];
+        final g = bytes[p + 1];
+        final b = bytes[p + 2];
+        final luma = (r * 77 + g * 150 + b * 29) >> 8;
+        lumaSamples.add(luma);
+      }
+    }
+    if (lumaSamples.isEmpty) return warped;
+
+    lumaSamples.sort();
+    final paperLuma = lumaSamples[
+        (lumaSamples.length * 0.75).round().clamp(0, lumaSamples.length - 1)];
+
+    for (var y = yStart; y < yEnd; y += stepY) {
+      final row = y * w * 4;
+      for (var x = xStart; x < xEnd; x += stepX) {
+        final p = row + x * 4;
+        final r = bytes[p];
+        final g = bytes[p + 1];
+        final b = bytes[p + 2];
+        final luma = (r * 77 + g * 150 + b * 29) >> 8;
+        if (luma >= paperLuma - 15) {
+          sampleR.add(r);
+          sampleG.add(g);
+          sampleB.add(b);
+          final maxC = math.max(r, math.max(g, b));
+          final minC = math.min(r, math.min(g, b));
+          sampleC.add(maxC - minC);
+        }
+      }
+    }
+    if (sampleR.isEmpty) return warped;
+
+    sampleR.sort();
+    sampleG.sort();
+    sampleB.sort();
+    sampleC.sort();
+    final mid = sampleR.length >> 1;
+    final pR = sampleR[mid];
+    final pG = sampleG[mid];
+    final pB = sampleB[mid];
+    final paperChroma = sampleC[mid];
+
+    // Guard: dark documents (e.g., dark passport cover) or saturated scenes
+    // should not be trimmed using bright-paper assumptions.
+    if (paperLuma < 115 || paperChroma > 50) {
+      return warped;
+    }
+
+    final maxFrac = (documentType == DocumentType.idCard ||
+            documentType == DocumentType.passport)
+        ? 0.015
+        : 0.055;
+
+    bool isNonPaperPixel(int p) {
+      final r = bytes[p];
+      final g = bytes[p + 1];
+      final b = bytes[p + 2];
+      final luma = (r * 77 + g * 150 + b * 29) >> 8;
+      if (luma < paperLuma - 50) return true;
+      final rgbDist = (r - pR).abs() + (g - pG).abs() + (b - pB).abs();
+      if (rgbDist > 125) return true;
+      final maxC = math.max(r, math.max(g, b));
+      final minC = math.min(r, math.min(g, b));
+      final chroma = maxC - minC;
+      return chroma > paperChroma + 42 && luma < paperLuma - 18;
+    }
+
+    int computeEdgeTrim({required bool horizontal, required bool fromEnd}) {
+      final dim = horizontal ? h : w;
+      final perpDim = horizontal ? w : h;
+      final maxTrim = (dim * maxFrac).round().clamp(0, dim ~/ 4);
+      if (maxTrim == 0) return 0;
+
+      final sampleCount = math.min(perpDim, 64);
+      final minRun = math.max(6, sampleCount ~/ 8);
+      var trim = 0;
+
+      for (var k = 0; k < maxTrim; k++) {
+        final pos = fromEnd ? (dim - 1 - k) : k;
+        var nonPaper = 0;
+        var run = 0;
+        var maxRun = 0;
+
+        for (var s = 0; s < sampleCount; s++) {
+          final t = 0.03 + 0.94 * (s / math.max(1, sampleCount - 1));
+          final perp = (t * (perpDim - 1)).round().clamp(0, perpDim - 1);
+          final p = horizontal ? (pos * w + perp) * 4 : (perp * w + pos) * 4;
+          if (isNonPaperPixel(p)) {
+            nonPaper++;
+            run++;
+            if (run > maxRun) maxRun = run;
+          } else {
+            run = 0;
+          }
+        }
+
+        final isBgLine = maxRun >= minRun || nonPaper * 100 >= sampleCount * 25;
+        if (!isBgLine) {
+          break;
+        }
+        trim++;
+      }
+
+      // Safety: if a colored/dark band extends past maxTrim, do not clip it.
+      if (trim == 0 || trim >= maxTrim) return 0;
+      return math.min(maxTrim, trim + 2);
+    }
+
+    final topTrim = computeEdgeTrim(horizontal: true, fromEnd: false);
+    final bottomTrim = computeEdgeTrim(horizontal: true, fromEnd: true);
+    final leftTrim = computeEdgeTrim(horizontal: false, fromEnd: false);
+    final rightTrim = computeEdgeTrim(horizontal: false, fromEnd: true);
+
+    if (topTrim == 0 && bottomTrim == 0 && leftTrim == 0 && rightTrim == 0) {
+      return warped;
+    }
+
+    final newW = w - leftTrim - rightTrim;
+    final newH = h - topTrim - bottomTrim;
+    if (newW < 32 || newH < 32) return warped;
+
+    final out = Uint8List(newW * newH * 4);
+    final srcRowBytes = w * 4;
+    final dstRowBytes = newW * 4;
+    final srcXOffset = leftTrim * 4;
+
+    for (var y = 0; y < newH; y++) {
+      final srcStart = (y + topTrim) * srcRowBytes + srcXOffset;
+      final dstStart = y * dstRowBytes;
+      out.setRange(dstStart, dstStart + dstRowBytes, bytes, srcStart);
+    }
+
+    return RgbaBuffer(bytes: out, width: newW, height: newH);
   }
 
   /// Rotates an [RgbaBuffer] clockwise by `turns * 90` degrees (`turns` in `0..3`).

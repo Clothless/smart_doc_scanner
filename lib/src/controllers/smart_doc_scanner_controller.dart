@@ -20,6 +20,7 @@ class RawPhotoCapture {
     required this.filePath,
     required this.detectedQuad,
     required this.documentType,
+    this.previewAspectRatio,
   });
 
   /// Encoded JPEG bytes from the camera sensor.
@@ -33,6 +34,10 @@ class RawPhotoCapture {
 
   /// Active document preset when the capture occurred.
   final DocumentType documentType;
+
+  /// Aspect ratio (`width / height`) of the upright live preview frame when
+  /// [detectedQuad] was captured, used to remap into still-photo dimensions.
+  final double? previewAspectRatio;
 }
 
 /// Manages camera lifecycle, live background frame analysis, torch control, and
@@ -69,6 +74,7 @@ class SmartDocScannerController extends ChangeNotifier {
   String? _errorMessage;
 
   NormalizedQuad? _smoothedQuad;
+  double? _lastPreviewAspectRatio;
   double _steadyProgress = 0.0;
   double _confidence = 0.0;
   ScanGuidanceHint _guidanceHint = ScanGuidanceHint.searching;
@@ -133,7 +139,7 @@ class SmartDocScannerController extends ChangeNotifier {
 
       final controller = CameraController(
         backCamera,
-        ResolutionPreset.veryHigh,
+        config.resolutionPreset,
         enableAudio: false,
         imageFormatGroup: formatGroup,
       );
@@ -264,13 +270,15 @@ class SmartDocScannerController extends ChangeNotifier {
     try {
       await stopLiveAnalysis();
       final xFile = await controller.takePicture();
+      final bytesFuture = xFile.readAsBytes();
       await pausePreview();
-      final bytes = await xFile.readAsBytes();
+      final bytes = await bytesFuture;
       return RawPhotoCapture(
         bytes: bytes,
         filePath: xFile.path,
         detectedQuad: lockedQuad,
         documentType: _documentType,
+        previewAspectRatio: _lastPreviewAspectRatio,
       );
     } catch (e) {
       await resumePreview();
@@ -294,23 +302,28 @@ class SmartDocScannerController extends ChangeNotifier {
     final sensorOrientation = _cameraDescription?.sensorOrientation ?? 90;
     final rotationDegrees = image.width < image.height ? 0 : sensorOrientation;
 
-    // Copy plane bytes immediately so the native camera buffer can be recycled.
-    final rawFrame = RawCameraFrame(
-      bytes: Uint8List.fromList(plane.bytes),
+    // Downsample directly on the native buffer so we only transfer ~38 KB to
+    // the background isolate instead of copying multi-megabyte planes.
+    final gray = FrameConverter.downsampleCameraPlane(
+      bytes: plane.bytes,
       width: image.width,
       height: image.height,
       bytesPerRow: plane.bytesPerRow,
       bytesPerPixel: plane.bytesPerPixel ?? (isBgra ? 4 : 1),
       isBgra: isBgra,
       rotationDegrees: rotationDegrees,
+      maxDimension: 220,
     );
+    if (gray.height > 0) {
+      _lastPreviewAspectRatio = gray.width / gray.height;
+    }
 
-    unawaited(_processFrameAsync(rawFrame));
+    unawaited(_processFrameAsync(gray));
   }
 
-  Future<void> _processFrameAsync(RawCameraFrame rawFrame) async {
-    final detection = await _isolate.analyzeFrame(
-      rawFrame,
+  Future<void> _processFrameAsync(GrayscaleFrame grayFrame) async {
+    final detection = await _isolate.analyzeGrayscaleFrame(
+      grayFrame,
       documentType: _documentType,
       minSharpnessScore: config.minSharpnessScore,
     );

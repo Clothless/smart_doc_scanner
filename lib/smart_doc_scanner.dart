@@ -18,9 +18,11 @@ import 'src/models/scanner_config.dart';
 import 'src/ui/scan_editor_screen.dart';
 import 'src/ui/smart_doc_scanner_screen.dart';
 
+export 'package:camera/camera.dart' show ResolutionPreset;
 export 'src/controllers/smart_doc_scanner_controller.dart'
     show RawPhotoCapture, SmartDocScannerController;
-export 'src/cv/edge_detector.dart' show EdgeDetectionOutput, EdgeDetector;
+export 'src/cv/edge_detector.dart'
+    show EdgeDetectionOutput, EdgeDetector, RgbaPaperMasks;
 export 'src/cv/frame_converter.dart'
     show FrameConverter, GrayscaleFrame, RawCameraFrame;
 export 'src/cv/image_filters.dart' show ImageFilters;
@@ -28,7 +30,11 @@ export 'src/cv/perspective_transformer.dart'
     show PerspectiveTransformer, RgbaBuffer;
 export 'src/cv/quad_detector.dart' show QuadDetector;
 export 'src/cv/scanner_isolate.dart'
-    show DocumentImageProcessor, LiveScannerIsolate, PreparedCaptureImage;
+    show
+        DocumentImageProcessor,
+        LiveScannerIsolate,
+        PreparedCaptureImage,
+        WarpedScanResult;
 export 'src/cv/stability_tracker.dart' show StabilitySnapshot, StabilityTracker;
 export 'src/models/document_type.dart' show DocumentType;
 export 'src/models/frame_detection_result.dart'
@@ -70,6 +76,7 @@ class SmartDocScanner {
     ScannerConfig config = const ScannerConfig.interactive(),
     DocumentType? documentType,
     NormalizedQuad? hintQuad,
+    double? hintAspectRatio,
     String? sourceFilePath,
   }) {
     return Navigator.of(context).push<ScannedDocument>(
@@ -79,6 +86,7 @@ class SmartDocScanner {
           config: config,
           documentType: documentType ?? config.documentType,
           hintQuad: hintQuad,
+          hintAspectRatio: hintAspectRatio,
           sourceFilePath: sourceFilePath,
         ),
       ),
@@ -95,6 +103,8 @@ class SmartDocScanner {
     bool autoCrop = true,
     NormalizedQuad? overrideQuad,
     NormalizedQuad? hintQuad,
+    double? hintAspectRatio,
+    bool trimBackgroundBorders = true,
     int rotationQuarterTurns = 0,
     int maxOutputDimension = 2400,
     int jpegQuality = 92,
@@ -106,6 +116,8 @@ class SmartDocScanner {
       autoCrop: autoCrop,
       overrideQuad: overrideQuad,
       hintQuad: hintQuad,
+      hintAspectRatio: hintAspectRatio,
+      trimBackgroundBorders: trimBackgroundBorders,
       rotationQuarterTurns: rotationQuarterTurns,
       maxOutputDimension: maxOutputDimension,
       jpegQuality: jpegQuality,

@@ -1,5 +1,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui';
+
+import '../models/normalized_quad.dart';
 
 /// Lightweight, isolate-sendable snapshot of a raw camera stream frame.
 class RawCameraFrame {
@@ -67,11 +70,35 @@ class FrameConverter {
     RawCameraFrame frame, {
     int maxDimension = 256,
   }) {
-    final rot = ((frame.rotationDegrees % 360) + 360) % 360;
+    return downsampleCameraPlane(
+      bytes: frame.bytes,
+      width: frame.width,
+      height: frame.height,
+      bytesPerRow: frame.bytesPerRow,
+      rotationDegrees: frame.rotationDegrees,
+      bytesPerPixel: frame.bytesPerPixel,
+      isBgra: frame.isBgra,
+      maxDimension: maxDimension,
+    );
+  }
+
+  /// Directly downsamples and rotates a raw camera plane (`Y` or `BGRA8888`)
+  /// into an upright [GrayscaleFrame] without copying the full-resolution buffer.
+  static GrayscaleFrame downsampleCameraPlane({
+    required Uint8List bytes,
+    required int width,
+    required int height,
+    required int bytesPerRow,
+    required int rotationDegrees,
+    int bytesPerPixel = 1,
+    bool isBgra = false,
+    int maxDimension = 220,
+  }) {
+    final rot = ((rotationDegrees % 360) + 360) % 360;
     final swapAxes = rot == 90 || rot == 270;
 
-    final uprightW = swapAxes ? frame.height : frame.width;
-    final uprightH = swapAxes ? frame.width : frame.height;
+    final uprightW = swapAxes ? height : width;
+    final uprightH = swapAxes ? width : height;
 
     final maxSide = math.max(uprightW, uprightH);
     final scale = maxSide > maxDimension ? maxDimension / maxSide : 1.0;
@@ -80,12 +107,6 @@ class FrameConverter {
     final dstH = math.max(16, (uprightH * scale).round());
 
     final out = Uint8List(dstW * dstH);
-    final src = frame.bytes;
-    final srcW = frame.width;
-    final srcH = frame.height;
-    final rowStride = frame.bytesPerRow;
-    final pixStride = frame.bytesPerPixel;
-    final isBgra = frame.isBgra;
 
     for (var dy = 0; dy < dstH; dy++) {
       // Map destination upright normalized coordinate back to sensor coordinates.
@@ -112,26 +133,62 @@ class FrameConverter {
             syNorm = uy;
         }
 
-        final sx = (sxNorm * srcW).floor().clamp(0, srcW - 1);
-        final sy = (syNorm * srcH).floor().clamp(0, srcH - 1);
-        final idx = sy * rowStride + sx * pixStride;
+        final sx = (sxNorm * width).floor().clamp(0, width - 1);
+        final sy = (syNorm * height).floor().clamp(0, height - 1);
+        final idx = sy * bytesPerRow + sx * bytesPerPixel;
 
         if (isBgra) {
-          if (idx + 2 < src.length) {
-            final b = src[idx];
-            final g = src[idx + 1];
-            final r = src[idx + 2];
+          if (idx + 2 < bytes.length) {
+            final b = bytes[idx];
+            final g = bytes[idx + 1];
+            final r = bytes[idx + 2];
             out[dstRowOffset + dx] = (r * 77 + g * 150 + b * 29) >> 8;
           }
         } else {
-          if (idx < src.length) {
-            out[dstRowOffset + dx] = src[idx];
+          if (idx < bytes.length) {
+            out[dstRowOffset + dx] = bytes[idx];
           }
         }
       }
     }
 
     return GrayscaleFrame(luma: out, width: dstW, height: dstH);
+  }
+
+  /// Remaps a normalized [quad] captured at [fromAspectRatio] (e.g. a live
+  /// 9:16 preview stream) into [toAspectRatio] (e.g. a 3:4 still photo) using
+  /// centered aspect-ratio crop geometry.
+  static NormalizedQuad remapQuadForAspectRatio(
+    NormalizedQuad quad, {
+    required double fromAspectRatio,
+    required double toAspectRatio,
+  }) {
+    if (!fromAspectRatio.isFinite ||
+        !toAspectRatio.isFinite ||
+        fromAspectRatio <= 0.0 ||
+        toAspectRatio <= 0.0) {
+      return quad;
+    }
+    if ((fromAspectRatio - toAspectRatio).abs() / toAspectRatio < 0.02) {
+      return quad;
+    }
+
+    Offset mapPoint(Offset p) {
+      if (fromAspectRatio < toAspectRatio) {
+        final scaleX = fromAspectRatio / toAspectRatio;
+        return Offset(0.5 + (p.dx - 0.5) * scaleX, p.dy);
+      } else {
+        final scaleY = toAspectRatio / fromAspectRatio;
+        return Offset(p.dx, 0.5 + (p.dy - 0.5) * scaleY);
+      }
+    }
+
+    return NormalizedQuad(
+      topLeft: mapPoint(quad.topLeft),
+      topRight: mapPoint(quad.topRight),
+      bottomRight: mapPoint(quad.bottomRight),
+      bottomLeft: mapPoint(quad.bottomLeft),
+    ).clamp();
   }
 
   /// Converts packed 4-channel `RGBA8888` image bytes into a downsampled

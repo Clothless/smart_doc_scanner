@@ -18,10 +18,11 @@ Built without custom native C++/OpenCV binaries — combining Flutter's official
   - No idle guide box cluttering the screen — the polygon overlay appears **only when a document is actively detected**.
   - Customizable `frameColor`, `showFrameCornerDots`, `ScannerLabels` (guidance texts), and `loadingWidget`.
   - Freezes the camera preview on the captured frame with the progress indicator overlay while cropping completes.
-- **Real-Time Edge & Quad Detection**: Runs in a background `Isolate` with automatic frame-dropping for smooth 60 FPS camera previews.
-- **Paper, ID Cards, Passports & Receipts**: Specialized `DocumentType` presets (`auto`, `document`, `idCard` ISO ID-1, `passport` ISO ID-3, `receipt`) including 4-line corner reconstruction for **rounded-corner ID cards & passports**.
+- **Fast Hardware-Decoded Pipeline**: Uses native `ui.instantiateImageCodec` decoding with EXIF orientation probing, single-isolate detection/warp/filter/`yuv420` JPEG encoding, and zero-copy live camera frame downsampling for smooth 60 FPS previews and rapid post-shutter turnaround.
+- **Tight Zero-Background Cropping**: Combines text-erasing `5×5` grayscale closing, RGB border-contrast & paper-whiteness masks, outer-edge 1D normal-profile quad refinement, preview-to-photo aspect-ratio remapping, and conservative post-warp border trimming (`trimBackgroundBorders`).
+- **Paper, ID Cards, Passports & Receipts**: Specialized `DocumentType` presets (`auto`, `document`, `idCard` ISO ID-1, `passport` ISO ID-3, `receipt`) including 4-line corner reconstruction for **rounded-corner ID cards & passports** and configurable `resolutionPreset`.
 - **Hands-Free Auto-Shutter**: Exponential Moving Average (EMA) corner stabilization + warmup settling + Laplacian blur rejection waits until the document is steadily framed (`1.5s` default) before snapping.
-- **Integral-Image Document Filters**: `Original`, `Auto Enhance` (non-destructive anti-blur, direct-light glare reduction, and gentle shadow balance), `Magic Color`, `Grayscale`, and adaptive Sauvola `Black & White`.
+- **Halo-Free Real-Paper Filters**: `Original`, `Auto Enhance` (global neutral white-balance, converged luminance shadow leveling, continuous glare recovery, and crisp dark ink without color halos), `Magic Color`, `Grayscale`, and adaptive Sauvola `Black & White`.
 
 ---
 

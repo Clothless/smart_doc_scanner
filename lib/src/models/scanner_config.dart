@@ -1,3 +1,4 @@
+import 'package:camera/camera.dart' show ResolutionPreset;
 import 'package:flutter/material.dart';
 
 import 'document_type.dart';
@@ -25,6 +26,8 @@ class ScannerConfig {
     this.jpegQuality = 92,
     this.maxOutputDimension = 2400,
     this.minSharpnessScore = 18.0,
+    this.resolutionPreset = ResolutionPreset.veryHigh,
+    this.trimBackgroundBorders = true,
     this.accentColor = const Color(0xFF10B981),
     this.frameColor,
     this.showFrameCornerDots = true,
@@ -46,6 +49,8 @@ class ScannerConfig {
     this.jpegQuality = 92,
     this.maxOutputDimension = 2400,
     this.minSharpnessScore = 18.0,
+    this.resolutionPreset = ResolutionPreset.veryHigh,
+    this.trimBackgroundBorders = true,
     this.accentColor = const Color(0xFF10B981),
     this.frameColor,
     this.showFrameCornerDots = true,
@@ -67,6 +72,8 @@ class ScannerConfig {
     this.jpegQuality = 92,
     this.maxOutputDimension = 2400,
     this.minSharpnessScore = 18.0,
+    this.resolutionPreset = ResolutionPreset.veryHigh,
+    this.trimBackgroundBorders = true,
     this.accentColor = const Color(0xFF10B981),
     this.frameColor,
     this.showFrameCornerDots = true,
@@ -91,6 +98,8 @@ class ScannerConfig {
     this.jpegQuality = 92,
     this.maxOutputDimension = 2400,
     this.minSharpnessScore = 18.0,
+    this.resolutionPreset = ResolutionPreset.veryHigh,
+    this.trimBackgroundBorders = true,
     this.accentColor = const Color(0xFF10B981),
     this.frameColor,
     this.showFrameCornerDots = true,
@@ -142,6 +151,14 @@ class ScannerConfig {
 
   /// Minimum Laplacian variance sharpness score required for auto-capture.
   final double minSharpnessScore;
+
+  /// Camera capture resolution preset (defaults to [ResolutionPreset.veryHigh]
+  /// for crisp document legibility).
+  final ResolutionPreset resolutionPreset;
+
+  /// Whether auto-cropped scans run a conservative post-warp border trim to
+  /// eliminate residual desk/background slivers around the paper edges.
+  final bool trimBackgroundBorders;
 
   /// Primary accent color used for handles and active controls.
   final Color accentColor;

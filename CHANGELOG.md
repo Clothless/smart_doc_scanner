@@ -1,3 +1,18 @@
+## 0.1.1
+
+* **Faster Capture & Processing Pipeline**:
+  * Replaced pure-Dart full-resolution JPEG decoding and throwaway re-encoding with hardware-accelerated `ui.instantiateImageCodec` decoding (with fast JPEG/PNG header dimension & EXIF orientation probing) and single-isolate `DocumentImageProcessor.scanBytes` / `warpFilterAndEncode` execution.
+  * Switched output encoding to `JpegChroma.yuv420`, optimized `PerspectiveTransformer.warp` with fixed-point bilinear interpolation, and eliminated double-decoding inside `PerspectiveCropper` via `RawImage`.
+  * Downsampled live camera preview frames directly on the camera buffer (`FrameConverter.downsampleCameraPlane`) to avoid multi-megabyte UI-thread buffer copies, and overlapped `xFile.readAsBytes()` with `pausePreview()`.
+* **Zero-Background Cropping & Outer-Edge Snapping**:
+  * Added separable `5x5` grayscale closing (`EdgeDetector.grayscaleClose5x5`) and `open3x3` to erase dense printed text and sever desk clutter bridges during detection.
+  * Added multi-channel RGB gradients, paper-whiteness, and border-contrast masks (`EdgeDetector.buildPaperMasksFromRgb` / `RgbaPaperMasks`), preview-to-photo `hintQuad` aspect-ratio remapping (`FrameConverter.remapQuadForAspectRatio`), and outer-edge 1D normal-profile refinement (`QuadDetector.detectFromRgba` & `QuadDetector.refineQuad`).
+  * Added conservative post-warp border trimming (`PerspectiveTransformer.trimBackgroundBorders` and `ScannerConfig.trimBackgroundBorders`) to remove residual desk slivers without clipping colored ID banners.
+* **Halo-Free Real-Paper Enhancement**:
+  * Upgraded `Auto Enhance`, `Magic Color`, and `Grayscale` filters with global neutral paper white-balance and converged luminance-only background leveling for smooth shadow removal, continuous glare recovery, crisp dark ink, and zero color halos or portrait solarization.
+* **Configuration & Exports**:
+  * Added `ScannerConfig.resolutionPreset` (defaulting to `ResolutionPreset.veryHigh`) and `ScannerConfig.trimBackgroundBorders` (defaulting to `true`), and exported `ResolutionPreset`, `WarpedScanResult`, and `RgbaPaperMasks`.
+
 ## 0.1.0
 
 * Initial release of `smart_doc_scanner`.

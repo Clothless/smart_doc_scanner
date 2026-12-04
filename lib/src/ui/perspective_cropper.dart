@@ -64,8 +64,26 @@ class _PerspectiveCropperState extends State<PerspectiveCropper> {
 
   Future<void> _decodeImageForLoupe() async {
     try {
-      final codec = await ui.instantiateImageCodec(widget.imageBytes);
+      const maxDisplayDim = 1600;
+      int? targetWidth;
+      int? targetHeight;
+      final w = widget.imageSize.width;
+      final h = widget.imageSize.height;
+      if (w > maxDisplayDim || h > maxDisplayDim) {
+        if (w >= h) {
+          targetWidth = maxDisplayDim;
+        } else {
+          targetHeight = maxDisplayDim;
+        }
+      }
+
+      final codec = await ui.instantiateImageCodec(
+        widget.imageBytes,
+        targetWidth: targetWidth,
+        targetHeight: targetHeight,
+      );
       final frame = await codec.getNextFrame();
+      codec.dispose();
       if (!mounted) {
         frame.image.dispose();
         return;
@@ -173,11 +191,16 @@ class _PerspectiveCropperState extends State<PerspectiveCropper> {
             children: <Widget>[
               Positioned.fromRect(
                 rect: displayRect,
-                child: Image.memory(
-                  widget.imageBytes,
-                  fit: BoxFit.fill,
-                  gaplessPlayback: true,
-                ),
+                child: _decodedUiImage != null
+                    ? RawImage(
+                        image: _decodedUiImage,
+                        fit: BoxFit.fill,
+                      )
+                    : Image.memory(
+                        widget.imageBytes,
+                        fit: BoxFit.fill,
+                        gaplessPlayback: true,
+                      ),
               ),
               CustomPaint(
                 painter: _CropPolygonPainter(

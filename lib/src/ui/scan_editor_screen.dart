@@ -23,6 +23,7 @@ class ScanEditorScreen extends StatefulWidget {
     required this.config,
     required this.documentType,
     this.hintQuad,
+    this.hintAspectRatio,
     this.sourceFilePath,
   });
 
@@ -37,6 +38,10 @@ class ScanEditorScreen extends StatefulWidget {
 
   /// Optional live-stream quad detected immediately prior to capture.
   final NormalizedQuad? hintQuad;
+
+  /// Aspect ratio (`width / height`) of the live preview when [hintQuad] was
+  /// detected, used to remap into still-photo dimensions.
+  final double? hintAspectRatio;
 
   /// Optional source file path preserved in the returned [ScannedDocument].
   final String? sourceFilePath;
@@ -81,12 +86,13 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
       final maxDim =
           (!widget.config.showPerspectiveCrop && !widget.config.autoCrop)
               ? widget.config.maxOutputDimension
-              : 2600;
+              : 2400;
 
       final prepared = await DocumentImageProcessor.prepareCapture(
         widget.rawImageBytes,
         documentType: widget.documentType,
         hintQuad: widget.hintQuad,
+        hintAspectRatio: widget.hintAspectRatio,
         maxSourceDimension: maxDim,
         runAutoDetection: needsDetection,
       );
@@ -96,21 +102,29 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
         final resolvedQuad = widget.config.autoCrop
             ? prepared.initialQuad
             : NormalizedQuad.fullFrame;
-        final baseBuffer = widget.config.autoCrop
-            ? await DocumentImageProcessor.warpBuffer(
-                prepared.rgbaBuffer,
-                quad: resolvedQuad,
-                documentType: widget.documentType,
-                maxOutputDimension: widget.config.maxOutputDimension,
-                rotationQuarterTurns: _rotationQuarterTurns,
-              )
-            : prepared.rgbaBuffer;
-
-        final jpeg = await DocumentImageProcessor.applyFilterAndEncodeJpeg(
-          baseBuffer,
-          filter: _selectedFilter,
-          jpegQuality: widget.config.jpegQuality,
-        );
+        final RgbaBuffer baseBuffer;
+        final Uint8List jpeg;
+        if (widget.config.autoCrop) {
+          final scanRes = await DocumentImageProcessor.warpFilterAndEncode(
+            prepared.rgbaBuffer,
+            quad: resolvedQuad,
+            documentType: widget.documentType,
+            filter: _selectedFilter,
+            maxOutputDimension: widget.config.maxOutputDimension,
+            rotationQuarterTurns: _rotationQuarterTurns,
+            jpegQuality: widget.config.jpegQuality,
+            trimBackgroundBorders: widget.config.trimBackgroundBorders,
+          );
+          baseBuffer = scanRes.warpedBuffer;
+          jpeg = scanRes.jpegBytes;
+        } else {
+          baseBuffer = prepared.rgbaBuffer;
+          jpeg = await DocumentImageProcessor.applyFilterAndEncodeJpeg(
+            baseBuffer,
+            filter: _selectedFilter,
+            jpegQuality: widget.config.jpegQuality,
+          );
+        }
         if (!mounted) return;
 
         setState(() {
@@ -150,18 +164,18 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
     });
 
     try {
-      final warped = await DocumentImageProcessor.warpBuffer(
+      final scanRes = await DocumentImageProcessor.warpFilterAndEncode(
         prepared.rgbaBuffer,
         quad: _quad,
         documentType: widget.documentType,
+        filter: _selectedFilter,
         maxOutputDimension: widget.config.maxOutputDimension,
         rotationQuarterTurns: _rotationQuarterTurns,
-      );
-      final jpeg = await DocumentImageProcessor.applyFilterAndEncodeJpeg(
-        warped,
-        filter: _selectedFilter,
         jpegQuality: widget.config.jpegQuality,
+        trimBackgroundBorders: false,
       );
+      final warped = scanRes.warpedBuffer;
+      final jpeg = scanRes.jpegBytes;
 
       if (!mounted) return;
 

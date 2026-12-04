@@ -838,4 +838,307 @@ void main() {
       expect(find.text('B&W'), findsOneWidget);
     });
   });
+
+  group('Zero-background & Real-Paper Enhancements', () {
+    test('FrameConverter.downsampleCameraPlane matches fromCameraFrame output',
+        () {
+      const srcW = 64;
+      const srcH = 48;
+      final bytes = Uint8List(srcW * srcH);
+      for (var y = 0; y < srcH; y++) {
+        for (var x = 0; x < srcW; x++) {
+          bytes[y * srcW + x] = (x * 3 + y * 2) & 0xFF;
+        }
+      }
+
+      final viaRaw = FrameConverter.fromCameraFrame(
+        RawCameraFrame(
+          bytes: bytes,
+          width: srcW,
+          height: srcH,
+          bytesPerRow: srcW,
+          rotationDegrees: 90,
+        ),
+        maxDimension: 32,
+      );
+      final viaDirect = FrameConverter.downsampleCameraPlane(
+        bytes: bytes,
+        width: srcW,
+        height: srcH,
+        bytesPerRow: srcW,
+        rotationDegrees: 90,
+        maxDimension: 32,
+      );
+
+      expect(viaDirect.width, equals(viaRaw.width));
+      expect(viaDirect.height, equals(viaRaw.height));
+      expect(viaDirect.luma, equals(viaRaw.luma));
+    });
+
+    test(
+        'FrameConverter.remapQuadForAspectRatio maps 9:16 preview to 3:4 photo',
+        () {
+      // A corner at x=0.10 in a centered 9:16 preview (0.5625) inside a 3:4
+      // sensor (0.75) corresponds to 0.5 + (0.10 - 0.5) * (0.5625 / 0.75) = 0.20.
+      const previewQuad = NormalizedQuad(
+        topLeft: Offset(0.10, 0.15),
+        topRight: Offset(0.90, 0.15),
+        bottomRight: Offset(0.90, 0.85),
+        bottomLeft: Offset(0.10, 0.85),
+      );
+      final mapped = FrameConverter.remapQuadForAspectRatio(
+        previewQuad,
+        fromAspectRatio: 9.0 / 16.0,
+        toAspectRatio: 3.0 / 4.0,
+      );
+
+      expect(mapped.topLeft.dx, closeTo(0.20, 1e-6));
+      expect(mapped.topRight.dx, closeTo(0.80, 1e-6));
+      expect(mapped.topLeft.dy, closeTo(0.15, 1e-6));
+      expect(mapped.bottomLeft.dy, closeTo(0.85, 1e-6));
+    });
+
+    test(
+        'QuadDetector.detectFromRgba snaps tightly onto text-heavy paper on tan wooden desk',
+        () {
+      const w = 360;
+      const h = 480;
+      final bytes = Uint8List(w * h * 4);
+      // Paper occupies x=[54..306] (0.15..0.85), y=[60..420] (0.125..0.875)
+      // on a light tan/wooden desk with almost similar luminance!
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final inPaper = x >= 54 && x <= 306 && y >= 60 && y <= 420;
+          final idx = (y * w + x) * 4;
+          if (!inPaper) {
+            // Light warm wooden desk (~182 luma, tan hue).
+            bytes[idx] = 205;
+            bytes[idx + 1] = 175;
+            bytes[idx + 2] = 135;
+          } else {
+            // White paper with dense dark printed text lines.
+            final isText = (y % 14 >= 5 && y % 14 <= 8) &&
+                x >= 76 &&
+                x <= 284 &&
+                y >= 88 &&
+                y <= 392;
+            bytes[idx] = isText ? 32 : 232;
+            bytes[idx + 1] = isText ? 34 : 234;
+            bytes[idx + 2] = isText ? 38 : 238;
+          }
+          bytes[idx + 3] = 255;
+        }
+      }
+
+      final result = QuadDetector.detectFromRgba(
+        RgbaBuffer(bytes: bytes, width: w, height: h),
+        documentType: DocumentType.document,
+      );
+
+      expect(result.hasQuad, isTrue);
+      final pts = result.quad!.scaleToSize(const Size(360, 480));
+      expect((pts[0] - const Offset(54, 60)).distance, lessThan(8.0));
+      expect((pts[1] - const Offset(306, 60)).distance, lessThan(8.0));
+      expect((pts[2] - const Offset(306, 420)).distance, lessThan(8.0));
+      expect((pts[3] - const Offset(54, 420)).distance, lessThan(8.0));
+    });
+
+    test(
+        'PerspectiveTransformer.trimBackgroundBorders removes desk slivers without clipping ID header banners',
+        () {
+      const w = 160;
+      const h = 200;
+      final paperBytes = Uint8List(w * h * 4);
+      // 4px dark desk border on top/left/right/bottom around clean white paper.
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final inBorder = x < 4 || x >= w - 4 || y < 4 || y >= h - 4;
+          final idx = (y * w + x) * 4;
+          paperBytes[idx] = inBorder ? 45 : 242;
+          paperBytes[idx + 1] = inBorder ? 38 : 243;
+          paperBytes[idx + 2] = inBorder ? 32 : 245;
+          paperBytes[idx + 3] = 255;
+        }
+      }
+
+      final trimmed = PerspectiveTransformer.trimBackgroundBorders(
+        RgbaBuffer(bytes: paperBytes, width: w, height: h),
+        documentType: DocumentType.document,
+      );
+      expect(trimmed.width, lessThan(w));
+      expect(trimmed.height, lessThan(h));
+      // Outer top-left pixel after trim must be bright paper, not desk!
+      expect(trimmed.bytes[0], greaterThan(220));
+
+      // Now test an ID card with a full-bleed 28px tall teal header banner at top.
+      final idBytes = Uint8List(w * h * 4);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final idx = (y * w + x) * 4;
+          if (y < 28) {
+            idBytes[idx] = 20;
+            idBytes[idx + 1] = 128;
+            idBytes[idx + 2] = 118;
+          } else {
+            idBytes[idx] = 240;
+            idBytes[idx + 1] = 242;
+            idBytes[idx + 2] = 244;
+          }
+          idBytes[idx + 3] = 255;
+        }
+      }
+      final idTrimmed = PerspectiveTransformer.trimBackgroundBorders(
+        RgbaBuffer(bytes: idBytes, width: w, height: h),
+        documentType: DocumentType.idCard,
+      );
+      // Full-bleed teal banner exceeds ID max trim (1.5%), so it must NOT be clipped.
+      expect(idTrimmed.height, equals(h));
+      expect(idTrimmed.bytes[1], equals(128));
+    });
+
+    test(
+        'ImageFilters Auto Enhance converts warm shadowed paper into neutral white real paper with crisp ink',
+        () {
+      const w = 140;
+      const h = 140;
+      final bytes = Uint8List(w * h * 4);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          // Warm yellowish tungsten lighting + left-to-right shadow gradient.
+          final shade = 1.0 - 0.35 * (x / w);
+          final isInk = y >= 65 && y <= 73 && x >= 30 && x <= 110;
+          final idx = (y * w + x) * 4;
+          if (isInk) {
+            bytes[idx] = (68 * shade).round();
+            bytes[idx + 1] = (62 * shade).round();
+            bytes[idx + 2] = (54 * shade).round();
+          } else {
+            bytes[idx] = (224 * shade).round();
+            bytes[idx + 1] = (206 * shade).round();
+            bytes[idx + 2] = (170 * shade).round();
+          }
+          bytes[idx + 3] = 255;
+        }
+      }
+
+      final enhanced = ImageFilters.apply(
+        RgbaBuffer(bytes: bytes, width: w, height: h),
+        ScanFilterType.enhanced,
+      );
+
+      // Check both lit paper (x=20, y=20) and shadowed paper (x=120, y=20).
+      for (final px in <int>[20, 120]) {
+        final idx = (20 * w + px) * 4;
+        final r = enhanced.bytes[idx];
+        final g = enhanced.bytes[idx + 1];
+        final b = enhanced.bytes[idx + 2];
+        final luma = (r * 77 + g * 150 + b * 29) >> 8;
+        final spread =
+            math.max(r, math.max(g, b)) - math.min(r, math.min(g, b));
+        expect(luma, greaterThan(235));
+        expect(spread, lessThanOrEqualTo(8));
+      }
+
+      // Check ink pixel at (x=70, y=69) stays crisp and dark.
+      const inkIdx = (69 * w + 70) * 4;
+      expect(enhanced.bytes[inkIdx], lessThan(75));
+    });
+
+    test(
+        'SmartDocScanner.scanBytes handles EXIF-rotated JPEG with wooden desk background cleanly',
+        () async {
+      // Build a landscape image (400x300) with EXIF Orientation=6 (90° CW -> 300x400 upright)
+      // containing a warm-lit paper sheet with dark text on a wooden desk.
+      final rawImg = img.Image(width: 400, height: 300);
+      img.fill(rawImg, color: img.ColorRgb8(150, 108, 72)); // Wooden desk
+      img.fillRect(
+        rawImg,
+        x1: 50,
+        y1: 36,
+        x2: 350,
+        y2: 264,
+        color: img.ColorRgb8(232, 220, 198), // Warm off-white paper
+      );
+      for (var x = 80; x <= 320; x += 24) {
+        img.fillRect(
+          rawImg,
+          x1: x,
+          y1: 66,
+          x2: x + 8,
+          y2: 234,
+          color: img.ColorRgb8(35, 35, 38),
+        );
+      }
+      rawImg.exif.imageIfd.orientation = 6;
+
+      final jpegBytes = Uint8List.fromList(img.encodeJpg(rawImg, quality: 92));
+      final scanned = await SmartDocScanner.scanBytes(
+        jpegBytes,
+        documentType: DocumentType.document,
+        filter: ScanFilterType.enhanced,
+      );
+
+      // Upright after EXIF 6 should be portrait (~228x300), zero desk background.
+      expect(scanned.height, greaterThan(scanned.width));
+      expect(scanned.width, closeTo(228, 18));
+      expect(scanned.height, closeTo(300, 18));
+
+      final outDecoded = img.decodeImage(scanned.bytes)!;
+      final corner = outDecoded.getPixel(4, 4);
+      final cornerLuma = (corner.r.toInt() * 77 +
+              corner.g.toInt() * 150 +
+              corner.b.toInt() * 29) >>
+          8;
+      expect(cornerLuma, greaterThan(225));
+    });
+
+    test(
+        'Auto Enhance avoids solarizing large dark portraits and leaves zero colored halos around logos',
+        () {
+      const w = 220;
+      const h = 220;
+      final bytes = Uint8List(w * h * 4);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final idx = (y * w + x) * 4;
+          // Large dark portrait block (70x70) on paper (210, 210, 210)
+          final inPortrait = x >= 25 && x < 95 && y >= 25 && y < 95;
+          // Saturated red logo (50x50) on paper
+          final inLogo = x >= 130 && x < 180 && y >= 130 && y < 180;
+          if (inPortrait) {
+            bytes[idx] = 36;
+            bytes[idx + 1] = 38;
+            bytes[idx + 2] = 42;
+          } else if (inLogo) {
+            bytes[idx] = 200;
+            bytes[idx + 1] = 30;
+            bytes[idx + 2] = 30;
+          } else {
+            bytes[idx] = 210;
+            bytes[idx + 1] = 210;
+            bytes[idx + 2] = 210;
+          }
+          bytes[idx + 3] = 255;
+        }
+      }
+
+      final enhanced = ImageFilters.apply(
+        RgbaBuffer(bytes: bytes, width: w, height: h),
+        ScanFilterType.enhanced,
+      );
+
+      // Center of large dark portrait must remain dark (not solarized/blown out).
+      const portraitIdx = (60 * w + 60) * 4;
+      expect(enhanced.bytes[portraitIdx], lessThan(65));
+
+      // Paper adjacent to the red logo must remain neutral white (zero cyan halo).
+      const nearLogoIdx = (122 * w + 155) * 4;
+      final r = enhanced.bytes[nearLogoIdx];
+      final g = enhanced.bytes[nearLogoIdx + 1];
+      final b = enhanced.bytes[nearLogoIdx + 2];
+      final spread = math.max(r, math.max(g, b)) - math.min(r, math.min(g, b));
+      expect(spread, lessThanOrEqualTo(6));
+      expect(r, greaterThan(232));
+    });
+  });
 }

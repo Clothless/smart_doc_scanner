@@ -7,6 +7,7 @@ import '../models/frame_detection_result.dart';
 import '../models/normalized_quad.dart';
 import 'edge_detector.dart';
 import 'frame_converter.dart';
+import 'perspective_transformer.dart';
 
 /// Pure-Dart quadrilateral document detector supporting sharp-cornered paper as
 /// well as rounded-corner ID cards and passports.
@@ -51,64 +52,21 @@ class QuadDetector {
       allowBorderTouching: false,
     );
 
-    NormalizedQuad? bestQuad;
-    var bestScore = 0.0;
-    NormalizedQuad? largestSmallQuad;
-
-    for (final quad in candidates) {
-      if (!quad.isConvex) continue;
-      final minAngle = quad.minInteriorAngleDegrees;
-      final maxAngle = quad.maxInteriorAngleDegrees;
-      if (minAngle < 42.0 || maxAngle > 142.0) continue;
-
-      final area = quad.area;
-      if (area > 0.94) continue; // Reject full-frame image border artifacts.
-
-      if (area < documentType.minAreaFraction) {
-        if (area >= 0.025 &&
-            (largestSmallQuad == null || area > largestSmallQuad.area)) {
-          largestSmallQuad = quad;
-        }
-        continue;
-      }
-
-      final edgeScore = _scoreEdgeSupport(quad, edgeData);
-      if (edgeScore < 0.28) continue;
-
-      // Rectangularity / perspective regularity bonus (ideal ~90 deg).
-      final anglePenalty =
-          ((90.0 - minAngle).abs() + (maxAngle - 90.0).abs()) / 120.0;
-      final geometryScore = (1.0 - anglePenalty * 0.45).clamp(0.4, 1.0);
-
-      // Gentle preference for larger, well-framed documents.
-      final areaScore = math.min(1.0, math.sqrt(area / 0.35));
-
-      // Soft aspect-ratio match when a specific DocumentType preset is chosen.
-      var aspectScore = 1.0;
-      final targetRatio = documentType.targetAspectRatio;
-      if (targetRatio != null) {
-        final estRatio = quad.estimatedAspectRatio(frameSize);
-        // Compare against both portrait & landscape orientations of the card/page.
-        final diffDirect = (estRatio - targetRatio).abs() / targetRatio;
-        final invTarget = 1.0 / targetRatio;
-        final diffRotated = (estRatio - invTarget).abs() / invTarget;
-        final relDiff = math.min(diffDirect, diffRotated);
-        aspectScore = (1.0 - relDiff * 0.65).clamp(0.45, 1.0);
-      }
-
-      final totalScore = (edgeScore * 0.58 +
-              geometryScore * 0.17 +
-              areaScore * 0.15 +
-              aspectScore * 0.10)
-          .clamp(0.0, 1.0);
-
-      if (totalScore > bestScore) {
-        bestScore = totalScore;
-        bestQuad = quad;
-      }
-    }
+    final selection = _selectBestQuad(
+      candidates,
+      frameSize: frameSize,
+      documentType: documentType,
+      gradMag: edgeData.gradMag,
+      gradX: edgeData.gradX,
+      gradY: edgeData.gradY,
+      luma: frame.luma,
+    );
 
     stopwatch.stop();
+
+    final bestQuad = selection.bestQuad;
+    final bestScore = selection.bestScore;
+    final largestSmallQuad = selection.largestSmallQuad;
 
     // Determine actionable guidance hint.
     ScanGuidanceHint hint;
@@ -133,6 +91,575 @@ class QuadDetector {
       meanBrightness: edgeData.meanBrightness,
       hint: hint,
       processingTimeMs: stopwatch.elapsedMilliseconds,
+    );
+  }
+
+  /// High-accuracy multi-channel RGB + grayscale quad detection and sub-pixel
+  /// 1D normal-profile edge refinement on an upright [RgbaBuffer].
+  static FrameDetectionResult detectFromRgba(
+    RgbaBuffer rgba, {
+    DocumentType documentType = DocumentType.auto,
+    NormalizedQuad? hintQuad,
+    double minSharpnessScore = 0.0,
+  }) {
+    final stopwatch = Stopwatch()..start();
+
+    // Downsample upright RGBA to maxDimension=360 for both luma & packed RGB.
+    const maxDim = 360;
+    final srcW = rgba.width;
+    final srcH = rgba.height;
+    final maxSide = math.max(srcW, srcH);
+    final scale = maxSide > maxDim ? maxDim / maxSide : 1.0;
+    final dw = math.max(16, (srcW * scale).round());
+    final dh = math.max(16, (srcH * scale).round());
+    final dn = dw * dh;
+
+    final luma = Uint8List(dn);
+    final rgb = Uint8List(dn * 3);
+    final srcBytes = rgba.bytes;
+
+    for (var dy = 0; dy < dh; dy++) {
+      final sy = ((dy + 0.5) * srcH / dh).floor().clamp(0, srcH - 1);
+      final srcRow = sy * srcW * 4;
+      final dstRow = dy * dw;
+      for (var dx = 0; dx < dw; dx++) {
+        final sx = ((dx + 0.5) * srcW / dw).floor().clamp(0, srcW - 1);
+        final sIdx = srcRow + sx * 4;
+        final r = srcBytes[sIdx];
+        final g = srcBytes[sIdx + 1];
+        final b = srcBytes[sIdx + 2];
+        final outIdx = dstRow + dx;
+        luma[outIdx] = (r * 77 + g * 150 + b * 29) >> 8;
+        final rgbIdx = outIdx * 3;
+        rgb[rgbIdx] = r;
+        rgb[rgbIdx + 1] = g;
+        rgb[rgbIdx + 2] = b;
+      }
+    }
+
+    final gray = GrayscaleFrame(luma: luma, width: dw, height: dh);
+    final edgeData = EdgeDetector.process(gray);
+    final colorMasks = EdgeDetector.buildPaperMasksFromRgb(rgb, dw, dh);
+
+    // Combine luminance and RGB Sobel gradients so chromatic paper-on-desk
+    // borders score strongly even when grayscale brightness is close.
+    final combinedMag = Uint8List(dn);
+    final combinedGx = Int16List(dn);
+    final combinedGy = Int16List(dn);
+    for (var i = 0; i < dn; i++) {
+      if (colorMasks.colorGradMag[i] > edgeData.gradMag[i]) {
+        combinedMag[i] = colorMasks.colorGradMag[i];
+        combinedGx[i] = colorMasks.colorGx[i];
+        combinedGy[i] = colorMasks.colorGy[i];
+      } else {
+        combinedMag[i] = edgeData.gradMag[i];
+        combinedGx[i] = edgeData.gradX[i];
+        combinedGy[i] = edgeData.gradY[i];
+      }
+    }
+
+    final candidates = <NormalizedQuad>[];
+    _extractCandidatesFromMask(
+      edgeData.cannyClosed,
+      dw,
+      dh,
+      candidates,
+      allowBorderTouching: false,
+    );
+    _extractCandidatesFromMask(
+      edgeData.otsuLightMask,
+      dw,
+      dh,
+      candidates,
+      allowBorderTouching: false,
+    );
+    _extractCandidatesFromMask(
+      edgeData.otsuDarkMask,
+      dw,
+      dh,
+      candidates,
+      allowBorderTouching: false,
+    );
+    _extractCandidatesFromMask(
+      colorMasks.paperWhitenessMask,
+      dw,
+      dh,
+      candidates,
+      allowBorderTouching: false,
+    );
+    _extractCandidatesFromMask(
+      colorMasks.borderContrastMask,
+      dw,
+      dh,
+      candidates,
+      allowBorderTouching: false,
+    );
+
+    if (hintQuad != null && hintQuad.isStructurallyValid()) {
+      candidates.add(hintQuad.clamp());
+    }
+
+    final selection = _selectBestQuad(
+      candidates,
+      frameSize: Size(dw.toDouble(), dh.toDouble()),
+      documentType: documentType,
+      gradMag: combinedMag,
+      gradX: combinedGx,
+      gradY: combinedGy,
+      luma: luma,
+    );
+
+    NormalizedQuad? chosen =
+        selection.bestScore >= 0.38 ? selection.bestQuad : hintQuad;
+    if (chosen != null) {
+      chosen = refineQuad(
+        rgba,
+        chosen,
+        documentType: documentType,
+      );
+    }
+
+    stopwatch.stop();
+
+    final hasLock = chosen != null && selection.bestScore >= 0.38;
+    ScanGuidanceHint hint;
+    if (edgeData.meanBrightness < 36.0 && !hasLock) {
+      hint = ScanGuidanceHint.tooDark;
+    } else if (hasLock) {
+      hint = edgeData.sharpnessScore < minSharpnessScore
+          ? ScanGuidanceHint.holdStillBlur
+          : ScanGuidanceHint.holdSteady;
+    } else if (selection.largestSmallQuad != null) {
+      hint = ScanGuidanceHint.moveCloser;
+    } else {
+      hint = ScanGuidanceHint.searching;
+    }
+
+    return FrameDetectionResult(
+      quad: chosen,
+      confidence: hasLock ? selection.bestScore : 0.0,
+      sharpnessScore: edgeData.sharpnessScore,
+      meanBrightness: edgeData.meanBrightness,
+      hint: hint,
+      processingTimeMs: stopwatch.elapsedMilliseconds,
+    );
+  }
+
+  /// Refines [initialQuad] onto the exact physical document border using 1D
+  /// normal-profile directional color gradients and outlier-resistant IRLS line
+  /// fitting on a higher-resolution (`maxDimension: 640`) RGB buffer.
+  static NormalizedQuad refineQuad(
+    RgbaBuffer rgba,
+    NormalizedQuad initialQuad, {
+    DocumentType documentType = DocumentType.auto,
+  }) {
+    if (!initialQuad.isConvex) return initialQuad;
+
+    const maxDim = 640;
+    final srcW = rgba.width;
+    final srcH = rgba.height;
+    final maxSide = math.max(srcW, srcH);
+    final scale = maxSide > maxDim ? maxDim / maxSide : 1.0;
+    final rw = math.max(32, (srcW * scale).round());
+    final rh = math.max(32, (srcH * scale).round());
+
+    final rgb = Uint8List(rw * rh * 3);
+    final srcBytes = rgba.bytes;
+    for (var dy = 0; dy < rh; dy++) {
+      final sy = ((dy + 0.5) * srcH / rh).floor().clamp(0, srcH - 1);
+      final srcRow = sy * srcW * 4;
+      final dstRow = dy * rw * 3;
+      for (var dx = 0; dx < rw; dx++) {
+        final sx = ((dx + 0.5) * srcW / rw).floor().clamp(0, srcW - 1);
+        final sIdx = srcRow + sx * 4;
+        final dIdx = dstRow + dx * 3;
+        rgb[dIdx] = srcBytes[sIdx];
+        rgb[dIdx + 1] = srcBytes[sIdx + 1];
+        rgb[dIdx + 2] = srcBytes[sIdx + 2];
+      }
+    }
+
+    final clampedInit = initialQuad.clamp();
+    final pts = clampedInit.scaleToSize(Size(rw.toDouble(), rh.toDouble()));
+
+    // Estimate dominant interior color (e.g. paper surface) from central 50%.
+    final sampleR = <int>[];
+    final sampleG = <int>[];
+    final sampleB = <int>[];
+    for (var gy = 0; gy < 7; gy++) {
+      final v = 0.25 + 0.50 * (gy / 6.0);
+      for (var gx = 0; gx < 7; gx++) {
+        final u = 0.25 + 0.50 * (gx / 6.0);
+        final top = Offset.lerp(pts[0], pts[1], u)!;
+        final bot = Offset.lerp(pts[3], pts[2], u)!;
+        final p = Offset.lerp(top, bot, v)!;
+        final px = p.dx.round().clamp(0, rw - 1);
+        final py = p.dy.round().clamp(0, rh - 1);
+        final idx = (py * rw + px) * 3;
+        sampleR.add(rgb[idx]);
+        sampleG.add(rgb[idx + 1]);
+        sampleB.add(rgb[idx + 2]);
+      }
+    }
+    sampleR.sort();
+    sampleG.sort();
+    sampleB.sort();
+    // Use 65th percentile to favor clean paper over dark text lines inside.
+    final qIdx = (sampleR.length * 0.65).round().clamp(0, sampleR.length - 1);
+    final intR = sampleR[qIdx];
+    final intG = sampleG[qIdx];
+    final intB = sampleB[qIdx];
+
+    final cx = (pts[0].dx + pts[1].dx + pts[2].dx + pts[3].dx) * 0.25;
+    final cy = (pts[0].dy + pts[1].dy + pts[2].dy + pts[3].dy) * 0.25;
+
+    final minDim = math.min(rw, rh);
+    final range = (minDim * 0.022).round().clamp(4, 14);
+
+    const numSamples = 36;
+    final refinedStarts = <Offset>[];
+    final refinedEnds = <Offset>[];
+
+    for (var side = 0; side < 4; side++) {
+      final a = pts[side];
+      final b = pts[(side + 1) % 4];
+      final edge = b - a;
+      final len = edge.distance;
+      if (len < 12.0) return initialQuad;
+
+      // Unit normal pointing inward toward quad centroid.
+      var nx = -edge.dy / len;
+      var ny = edge.dx / len;
+      final midX = (a.dx + b.dx) * 0.5;
+      final midY = (a.dy + b.dy) * 0.5;
+      if ((cx - midX) * nx + (cy - midY) * ny < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+
+      final sampleTs = <double>[];
+      final sampleDs = <double>[];
+
+      for (var s = 0; s < numSamples; s++) {
+        final t = 0.10 + 0.80 * (s / (numSamples - 1));
+        final px = a.dx + edge.dx * t;
+        final py = a.dy + edge.dy * t;
+
+        var bestOffset = 0.0;
+        var bestStrength = 0.0;
+        var peakFound = false;
+
+        // Walk strictly outside-to-inside and lock onto the outermost
+        // paper-to-background transition so interior dark text never steals it.
+        for (var d = -range; d <= range; d++) {
+          final inX = (px + (d + 2) * nx).round();
+          final inY = (py + (d + 2) * ny).round();
+          final outX = (px + (d - 2) * nx).round();
+          final outY = (py + (d - 2) * ny).round();
+
+          if (inX < 0 ||
+              inX >= rw ||
+              inY < 0 ||
+              inY >= rh ||
+              outX < 0 ||
+              outX >= rw ||
+              outY < 0 ||
+              outY >= rh) {
+            continue;
+          }
+
+          final inIdx = (inY * rw + inX) * 3;
+          final outIdx = (outY * rw + outX) * 3;
+
+          final ir = rgb[inIdx];
+          final ig = rgb[inIdx + 1];
+          final ib = rgb[inIdx + 2];
+          final or = rgb[outIdx];
+          final og = rgb[outIdx + 1];
+          final ob = rgb[outIdx + 2];
+
+          final step =
+              ((ir - or).abs() + (ig - og).abs() + (ib - ob).abs()) / 3.0;
+          final distIn =
+              (ir - intR).abs() + (ig - intG).abs() + (ib - intB).abs();
+          final distOut =
+              (or - intR).abs() + (og - intG).abs() + (ob - intB).abs();
+
+          if (step >= 10.0 && distOut > 32 && distIn < distOut * 0.70) {
+            final proxWeight = 1.0 - 0.25 * (d.abs() / range);
+            final score = step * proxWeight;
+            if (score > bestStrength) {
+              bestStrength = score;
+              bestOffset = d.toDouble();
+              if (bestStrength >= 14.0) {
+                peakFound = true;
+              }
+            } else if (peakFound && score < bestStrength * 0.60) {
+              break;
+            }
+          } else if (peakFound && step < bestStrength * 0.60) {
+            break;
+          }
+        }
+
+        if (bestStrength >= 14.0) {
+          sampleTs.add(t);
+          sampleDs.add(bestOffset);
+        }
+      }
+
+      if (sampleTs.length >= 12) {
+        final fit = _fitRobustLineOffset(sampleTs, sampleDs);
+        final d0 = fit.$1;
+        final d1 = fit.$2;
+        refinedStarts.add(Offset(a.dx + d0 * nx, a.dy + d0 * ny));
+        refinedEnds.add(Offset(b.dx + d1 * nx, b.dy + d1 * ny));
+      } else {
+        refinedStarts.add(a);
+        refinedEnds.add(b);
+      }
+    }
+
+    // Intersect the 4 refined lines to recover crisp corners.
+    final cornersPx = <Offset>[];
+    for (var i = 0; i < 4; i++) {
+      final prev = (i + 3) % 4;
+      final inter = _intersectLines(
+        refinedStarts[prev],
+        refinedEnds[prev],
+        refinedStarts[i],
+        refinedEnds[i],
+      );
+      if (inter == null ||
+          !inter.dx.isFinite ||
+          !inter.dy.isFinite ||
+          inter.dx < -rw * 0.04 ||
+          inter.dx > rw * 1.04 ||
+          inter.dy < -rh * 0.04 ||
+          inter.dy > rh * 1.04) {
+        return initialQuad;
+      }
+      cornersPx.add(inter);
+    }
+
+    final norm = <Offset>[
+      for (final p in cornersPx)
+        Offset((p.dx / rw).clamp(0.0, 1.0), (p.dy / rh).clamp(0.0, 1.0)),
+    ];
+    final refinedQuad = NormalizedQuad(
+      topLeft: norm[0],
+      topRight: norm[1],
+      bottomRight: norm[2],
+      bottomLeft: norm[3],
+    );
+
+    if (!refinedQuad.isStructurallyValid(
+      minArea: 0.02,
+      minAngleDeg: 40.0,
+      maxAngleDeg: 145.0,
+    )) {
+      return initialQuad;
+    }
+
+    final initArea = clampedInit.area;
+    final refArea = refinedQuad.area;
+    if (initArea > 0.0 &&
+        (refArea < initArea * 0.84 || refArea > initArea * 1.12)) {
+      return initialQuad;
+    }
+
+    // Subtle inward anti-fringe inset (0.2% - 0.35%) so the 1-2px anti-aliased
+    // dark edge transition between paper and desk never leaks into the crop.
+    final insetFrac = (documentType == DocumentType.idCard ||
+            documentType == DocumentType.passport)
+        ? 0.002
+        : 0.0035;
+    final normCenter = Offset(
+      (refinedQuad.topLeft.dx +
+              refinedQuad.topRight.dx +
+              refinedQuad.bottomRight.dx +
+              refinedQuad.bottomLeft.dx) *
+          0.25,
+      (refinedQuad.topLeft.dy +
+              refinedQuad.topRight.dy +
+              refinedQuad.bottomRight.dy +
+              refinedQuad.bottomLeft.dy) *
+          0.25,
+    );
+
+    Offset insetCorner(Offset c) {
+      final onEdge =
+          c.dx <= 0.002 || c.dx >= 0.998 || c.dy <= 0.002 || c.dy >= 0.998;
+      if (onEdge) return c;
+      return Offset.lerp(c, normCenter, insetFrac)!;
+    }
+
+    return NormalizedQuad(
+      topLeft: insetCorner(refinedQuad.topLeft),
+      topRight: insetCorner(refinedQuad.topRight),
+      bottomRight: insetCorner(refinedQuad.bottomRight),
+      bottomLeft: insetCorner(refinedQuad.bottomLeft),
+    );
+  }
+
+  /// Fits `d(t) = intercept + slope * (t - 0.5)` robustly using median + MAD
+  /// trimmed IRLS and returns `(d(0), d(1))`.
+  static (double, double) _fitRobustLineOffset(
+    List<double> ts,
+    List<double> ds,
+  ) {
+    final sortedDs = List<double>.from(ds)..sort();
+    final med = sortedDs[sortedDs.length >> 1];
+
+    final absDevs = <double>[
+      for (final d in ds) (d - med).abs(),
+    ]..sort();
+    final mad = absDevs[absDevs.length >> 1];
+    final thresh1 = math.max(3.5, 2.2 * mad);
+
+    final inliers = <int>[];
+    for (var i = 0; i < ts.length; i++) {
+      if ((ds[i] - med).abs() <= thresh1) {
+        inliers.add(i);
+      }
+    }
+    if (inliers.length < 4) {
+      return (med, med);
+    }
+
+    (double, double) ols(List<int> idx) {
+      var sumX = 0.0;
+      var sumY = 0.0;
+      var sumXX = 0.0;
+      var sumXY = 0.0;
+      for (final i in idx) {
+        final x = ts[i] - 0.5;
+        final y = ds[i];
+        sumX += x;
+        sumY += y;
+        sumXX += x * x;
+        sumXY += x * y;
+      }
+      final n = idx.length.toDouble();
+      final denom = n * sumXX - sumX * sumX;
+      if (denom.abs() < 1e-6) {
+        final meanY = sumY / n;
+        return (meanY, 0.0);
+      }
+      final slope = (n * sumXY - sumX * sumY) / denom;
+      final intercept = (sumY - slope * sumX) / n;
+      return (intercept, slope);
+    }
+
+    var (intercept, slope) = ols(inliers);
+
+    // Second pass residual trim against fitted line.
+    final resDevs = <double>[
+      for (var i = 0; i < ts.length; i++)
+        (ds[i] - (intercept + slope * (ts[i] - 0.5))).abs(),
+    ]..sort();
+    final resMad = resDevs[resDevs.length >> 1];
+    final thresh2 = math.max(2.0, 1.8 * resMad);
+
+    final refinedInliers = <int>[];
+    for (var i = 0; i < ts.length; i++) {
+      final err = (ds[i] - (intercept + slope * (ts[i] - 0.5))).abs();
+      if (err <= thresh2) {
+        refinedInliers.add(i);
+      }
+    }
+    if (refinedInliers.length >= 4) {
+      (intercept, slope) = ols(refinedInliers);
+    }
+
+    // Clamp slope to prevent wild extrapolation when points cluster on one half.
+    slope = slope.clamp(-14.0, 14.0);
+    final d0 = intercept - 0.5 * slope;
+    final d1 = intercept + 0.5 * slope;
+    return (d0, d1);
+  }
+
+  static _QuadSelection _selectBestQuad(
+    List<NormalizedQuad> candidates, {
+    required Size frameSize,
+    required DocumentType documentType,
+    required Uint8List gradMag,
+    required Int16List gradX,
+    required Int16List gradY,
+    required Uint8List luma,
+  }) {
+    final w = frameSize.width.round();
+    final h = frameSize.height.round();
+
+    NormalizedQuad? bestQuad;
+    var bestScore = 0.0;
+    NormalizedQuad? largestSmallQuad;
+
+    for (final quad in candidates) {
+      if (!quad.isConvex) continue;
+      final minAngle = quad.minInteriorAngleDegrees;
+      final maxAngle = quad.maxInteriorAngleDegrees;
+      if (minAngle < 42.0 || maxAngle > 142.0) continue;
+
+      final area = quad.area;
+      if (area > 0.96) continue; // Reject full-frame image border artifacts.
+
+      if (area < documentType.minAreaFraction) {
+        if (area >= 0.025 &&
+            (largestSmallQuad == null || area > largestSmallQuad.area)) {
+          largestSmallQuad = quad;
+        }
+        continue;
+      }
+
+      final edgeScore = _scoreEdgeSupport(
+        quad,
+        gradMag: gradMag,
+        gradX: gradX,
+        gradY: gradY,
+        w: w,
+        h: h,
+        luma: luma,
+      );
+      if (edgeScore < 0.28) continue;
+
+      // Rectangularity / perspective regularity bonus (ideal ~90 deg).
+      final anglePenalty =
+          ((90.0 - minAngle).abs() + (maxAngle - 90.0).abs()) / 120.0;
+      final geometryScore = (1.0 - anglePenalty * 0.45).clamp(0.4, 1.0);
+
+      // Gentle preference for larger, well-framed documents.
+      final areaScore = math.min(1.0, math.sqrt(area / 0.35));
+
+      // Soft aspect-ratio match when a specific DocumentType preset is chosen.
+      var aspectScore = 1.0;
+      final targetRatio = documentType.targetAspectRatio;
+      if (targetRatio != null) {
+        final estRatio = quad.estimatedAspectRatio(frameSize);
+        // Compare against both portrait & landscape orientations of the card/page.
+        final diffDirect = (estRatio - targetRatio).abs() / targetRatio;
+        final invTarget = 1.0 / targetRatio;
+        final diffRotated = (estRatio - invTarget).abs() / invTarget;
+        final relDiff = math.min(diffDirect, diffRotated);
+        aspectScore = (1.0 - relDiff * 0.65).clamp(0.45, 1.0);
+      }
+
+      final totalScore = (edgeScore * 0.62 +
+              geometryScore * 0.17 +
+              areaScore * 0.11 +
+              aspectScore * 0.10)
+          .clamp(0.0, 1.0);
+
+      if (totalScore > bestScore) {
+        bestScore = totalScore;
+        bestQuad = quad;
+      }
+    }
+
+    return _QuadSelection(
+      bestQuad: bestQuad,
+      bestScore: bestScore,
+      largestSmallQuad: largestSmallQuad,
     );
   }
 
@@ -410,17 +937,20 @@ class QuadDetector {
     return <Offset>[v0, v1, v2, v3];
   }
 
-  /// Evaluates how strongly the 4 edges of [quad] align with real Sobel edges.
+  /// Evaluates how strongly the 4 edges of [quad] align with distance-weighted
+  /// Sobel gradients and exhibit consistent inside-vs-outside luminance contrast.
   static double _scoreEdgeSupport(
-    NormalizedQuad quad,
-    EdgeDetectionOutput edgeData,
-  ) {
-    final w = edgeData.width;
-    final h = edgeData.height;
+    NormalizedQuad quad, {
+    required Uint8List gradMag,
+    required Int16List gradX,
+    required Int16List gradY,
+    required int w,
+    required int h,
+    Uint8List? luma,
+  }) {
     final pts = quad.scaleToSize(Size(w.toDouble(), h.toDouble()));
-    final gradMag = edgeData.gradMag;
-    final gx = edgeData.gradX;
-    final gy = edgeData.gradY;
+    final cx = (pts[0].dx + pts[1].dx + pts[2].dx + pts[3].dx) * 0.25;
+    final cy = (pts[0].dy + pts[1].dy + pts[2].dy + pts[3].dy) * 0.25;
 
     const samplesPerSide = 28;
     var totalSideScore = 0.0;
@@ -432,22 +962,32 @@ class QuadDetector {
       final edgeLen = edgeVec.distance;
       if (edgeLen < 4.0) return 0.0;
 
-      // Unit normal perpendicular to this quad edge.
-      final nx = -edgeVec.dy / edgeLen;
-      final ny = edgeVec.dx / edgeLen;
+      // Unit normal pointing inward toward quad centroid.
+      var nx = -edgeVec.dy / edgeLen;
+      var ny = edgeVec.dx / edgeLen;
+      final midX = (a.dx + b.dx) * 0.5;
+      final midY = (a.dy + b.dy) * 0.5;
+      if ((cx - midX) * nx + (cy - midY) * ny < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
 
       var supportedSamples = 0.0;
+      var contrastSamples = 0.0;
       // Skip 8% near each corner so rounded ID card corners don't penalize the side!
       for (var s = 0; s < samplesPerSide; s++) {
         final t = 0.08 + 0.84 * (s / (samplesPerSide - 1));
-        final px = (a.dx + edgeVec.dx * t).round();
-        final py = (a.dy + edgeVec.dy * t).round();
+        final fx = a.dx + edgeVec.dx * t;
+        final fy = a.dy + edgeVec.dy * t;
+        final px = fx.round();
+        final py = fy.round();
 
         var bestAlignment = 0.0;
         for (var dy = -2; dy <= 2; dy++) {
           final sy = py + dy;
           if (sy < 1 || sy >= h - 1) continue;
           final row = sy * w;
+          final absDy = dy.abs();
           for (var dx = -2; dx <= 2; dx++) {
             final sx = px + dx;
             if (sx < 1 || sx >= w - 1) continue;
@@ -455,16 +995,21 @@ class QuadDetector {
             final mag = gradMag[idx];
             if (mag < 22) continue;
 
-            final gxi = gx[idx].toDouble();
-            final gyi = gy[idx].toDouble();
+            final gxi = gradX[idx].toDouble();
+            final gyi = gradY[idx].toDouble();
             final gNorm = math.sqrt(gxi * gxi + gyi * gyi);
             if (gNorm < 1e-3) continue;
+
+            final distMax = math.max(dx.abs(), absDy);
+            final distWeight =
+                distMax == 0 ? 1.0 : (distMax == 1 ? 0.78 : 0.42);
 
             // Cosine alignment between gradient vector and edge normal.
             final cosAlign =
                 ((gxi * nx + gyi * ny).abs() / gNorm).clamp(0.0, 1.0);
             if (cosAlign > 0.65) {
-              final strength = math.min(1.0, mag / 64.0) * cosAlign;
+              final strength =
+                  math.min(1.0, mag / 64.0) * cosAlign * distWeight;
               if (strength > bestAlignment) {
                 bestAlignment = strength;
               }
@@ -472,13 +1017,36 @@ class QuadDetector {
           }
         }
         supportedSamples += bestAlignment;
+
+        if (luma != null) {
+          final inX = (fx + nx * 3.0).round();
+          final inY = (fy + ny * 3.0).round();
+          final outX = (fx - nx * 3.0).round();
+          final outY = (fy - ny * 3.0).round();
+          if (inX >= 0 &&
+              inX < w &&
+              inY >= 0 &&
+              inY < h &&
+              outX >= 0 &&
+              outX < w &&
+              outY >= 0 &&
+              outY < h) {
+            final diff = (luma[inY * w + inX] - luma[outY * w + outX]).abs();
+            if (diff >= 10) {
+              contrastSamples += math.min(1.0, diff / 45.0);
+            }
+          }
+        }
       }
 
-      final sideScore = supportedSamples / samplesPerSide;
-      if (sideScore < 0.15) {
+      final alignScore = supportedSamples / samplesPerSide;
+      if (alignScore < 0.15) {
         // At least weak edge support is required on every single side.
         return 0.0;
       }
+      final sideScore = luma != null
+          ? alignScore * 0.85 + (contrastSamples / samplesPerSide) * 0.15
+          : alignScore;
       totalSideScore += sideScore;
     }
 
@@ -599,6 +1167,18 @@ class QuadDetector {
     if (len < 1e-9) return (p - a).distance;
     return ((dy * p.dx - dx * p.dy + b.dx * a.dy - b.dy * a.dx).abs()) / len;
   }
+}
+
+class _QuadSelection {
+  const _QuadSelection({
+    required this.bestQuad,
+    required this.bestScore,
+    required this.largestSmallQuad,
+  });
+
+  final NormalizedQuad? bestQuad;
+  final double bestScore;
+  final NormalizedQuad? largestSmallQuad;
 }
 
 class _HullSegment {
