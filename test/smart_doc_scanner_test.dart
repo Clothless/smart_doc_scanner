@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -564,17 +565,25 @@ void main() {
   group('ScannerConfig presets & ScanEditorScreen modes', () {
     test('ScannerConfig defaults and named presets match intended flows', () {
       const defaults = ScannerConfig();
+      expect(defaults.documentType, equals(DocumentType.auto));
       expect(defaults.autoCrop, isTrue);
       expect(defaults.autoCaptureSteadyDuration,
           equals(const Duration(milliseconds: 1500)));
       expect(defaults.defaultFilter, equals(ScanFilterType.enhanced));
+      expect(defaults.effectiveFrameColor, equals(defaults.accentColor));
+      expect(defaults.showFrameCornerDots, isTrue);
+      expect(defaults.loadingWidget, isNull);
       expect(defaults.showPerspectiveCrop, isFalse);
       expect(defaults.showPreview, isFalse);
       expect(defaults.requiresEditorScreen, isFalse);
 
-      final ekyc = ScannerConfig.ekyc();
-      expect(ekyc.initialDocumentType, equals(DocumentType.idCard));
-      expect(ekyc.availableDocumentTypes, equals(<DocumentType>[DocumentType.idCard]));
+      const ekyc = ScannerConfig.ekyc(
+        frameColor: Colors.amber,
+        showFrameCornerDots: false,
+      );
+      expect(ekyc.documentType, equals(DocumentType.idCard));
+      expect(ekyc.effectiveFrameColor, equals(Colors.amber));
+      expect(ekyc.showFrameCornerDots, isFalse);
       expect(ekyc.autoCrop, isTrue);
       expect(ekyc.showPerspectiveCrop, isFalse);
       expect(ekyc.showPreview, isFalse);
@@ -590,6 +599,87 @@ void main() {
       expect(interactive.showPreview, isTrue);
       expect(interactive.allowFilterSelection, isTrue);
       expect(interactive.requiresEditorScreen, isTrue);
+    });
+
+    test('ScannerLabels resolves default and customized guidance hints', () {
+      const defaults = ScannerLabels();
+      expect(
+        defaults.textFor(ScanGuidanceHint.searching),
+        equals('Position document inside the frame'),
+      );
+      expect(
+        defaults.textFor(ScanGuidanceHint.capturing),
+        equals('Capturing!'),
+      );
+
+      const custom = ScannerLabels(
+        searching: 'Align ID card',
+        holdSteady: 'Keep still',
+        capturing: 'Done!',
+      );
+      expect(custom.textFor(ScanGuidanceHint.searching), equals('Align ID card'));
+      expect(custom.textFor(ScanGuidanceHint.holdSteady), equals('Keep still'));
+      expect(custom.textFor(ScanGuidanceHint.capturing), equals('Done!'));
+      expect(
+        custom.textFor(ScanGuidanceHint.tooDark),
+        equals('Lighting is low — try turning on flash'),
+      );
+    });
+
+    test('QuadOverlayPainter paints nothing when quad is null and draws dots only when enabled',
+        () async {
+      Future<Uint8List> renderPainter(QuadOverlayPainter painter) async {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder, const Rect.fromLTWH(0, 0, 100, 100));
+        painter.paint(canvas, const Size(100, 100));
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(100, 100);
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        image.dispose();
+        return data!.buffer.asUint8List();
+      }
+
+      final emptyPixels = await renderPainter(
+        const QuadOverlayPainter(
+          quad: null,
+          steadyProgress: 0.0,
+          frameColor: Color(0xFF00FF00),
+        ),
+      );
+      final anyNonZero = emptyPixels.any((b) => b != 0);
+      expect(anyNonZero, isFalse);
+
+      const testQuad = NormalizedQuad(
+        topLeft: Offset(0.2, 0.2),
+        topRight: Offset(0.8, 0.2),
+        bottomRight: Offset(0.8, 0.8),
+        bottomLeft: Offset(0.2, 0.8),
+      );
+
+      final withDots = await renderPainter(
+        const QuadOverlayPainter(
+          quad: testQuad,
+          steadyProgress: 0.5,
+          frameColor: Color(0xFFFF0000),
+          showCornerDots: true,
+        ),
+      );
+      final withoutDots = await renderPainter(
+        const QuadOverlayPainter(
+          quad: testQuad,
+          steadyProgress: 0.5,
+          frameColor: Color(0xFFFF0000),
+          showCornerDots: false,
+        ),
+      );
+
+      // Corner center pixel (20, 20) should be pure white when dots are enabled,
+      // and not pure white when dots are disabled.
+      const cornerIdx = (20 * 100 + 20) * 4;
+      expect(withDots[cornerIdx], equals(255));
+      expect(withDots[cornerIdx + 1], equals(255));
+      expect(withDots[cornerIdx + 2], equals(255));
+      expect(withoutDots[cornerIdx + 1], lessThan(100));
     });
 
     Uint8List buildTestDocumentJpeg() {

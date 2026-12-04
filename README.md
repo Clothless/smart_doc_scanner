@@ -14,6 +14,10 @@ Built without custom native C++/OpenCV binaries — combining Flutter's official
   - **Crop-Only Mode**: Show only the 4-point perspective cropper (`showPerspectiveCrop: true`, `showPreview: false`) and return immediately on confirm.
   - **Preview-Only Mode**: Auto-crop and show a lightweight Retake / Rotate / Save preview (`showPerspectiveCrop: false`, `showPreview: true`, with optional `allowFilterSelection`).
   - **Full Studio Mode**: Both interactive 4-point cropping + preview/filter studio (`ScannerConfig.interactive()`).
+- **Clean, Unobstructed Camera UI**:
+  - No idle guide box cluttering the screen — the polygon overlay appears **only when a document is actively detected**.
+  - Customizable `frameColor`, `showFrameCornerDots`, `ScannerLabels` (guidance texts), and `loadingWidget`.
+  - Freezes the camera preview on the captured frame with the progress indicator overlay while cropping completes.
 - **Real-Time Edge & Quad Detection**: Runs in a background `Isolate` with automatic frame-dropping for smooth 60 FPS camera previews.
 - **Paper, ID Cards, Passports & Receipts**: Specialized `DocumentType` presets (`auto`, `document`, `idCard` ISO ID-1, `passport` ISO ID-3, `receipt`) including 4-line corner reconstruction for **rounded-corner ID cards & passports**.
 - **Hands-Free Auto-Shutter**: Exponential Moving Average (EMA) corner stabilization + warmup settling + Laplacian blur rejection waits until the document is steadily framed (`1.5s` default) before snapping.
@@ -46,8 +50,11 @@ import 'package:smart_doc_scanner/smart_doc_scanner.dart';
 
 final ScannedDocument? idCard = await SmartDocScanner.scan(
   context,
-  config: ScannerConfig.ekyc(
+  config: const ScannerConfig.ekyc(
     documentType: DocumentType.idCard, // or DocumentType.passport
+    frameColor: Colors.tealAccent,
+    showFrameCornerDots: true,
+    labels: ScannerLabels(searching: 'Place your ID card in view'),
   ),
 );
 ```

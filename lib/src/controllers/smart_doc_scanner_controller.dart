@@ -42,7 +42,7 @@ class SmartDocScannerController extends ChangeNotifier {
   SmartDocScannerController({
     this.config = const ScannerConfig(),
     this.onAutoCapture,
-  })  : _documentType = config.initialDocumentType,
+  })  : _documentType = config.documentType,
         _autoCaptureEnabled = config.enableAutoCapture,
         _stabilityTracker = StabilityTracker(
           steadyDuration: config.autoCaptureSteadyDuration,
@@ -162,7 +162,7 @@ class SmartDocScannerController extends ChangeNotifier {
     }
   }
 
-  /// Starts or resumes the real-time camera image stream for edge detection.
+  /// Starts or resumes the real-time camera preview and frame edge detection.
   Future<void> startLiveAnalysis() async {
     final controller = _cameraController;
     if (_disposed ||
@@ -179,12 +179,32 @@ class SmartDocScannerController extends ChangeNotifier {
     _guidanceHint = ScanGuidanceHint.searching;
     notifyListeners();
 
+    await resumePreview();
+
     try {
       await controller.startImageStream(_onCameraFrame);
       _isStreaming = true;
     } catch (_) {
       // Ignore stream restart errors on devices that do not support streaming.
     }
+  }
+
+  /// Pauses the live camera preview on the current video frame.
+  Future<void> pausePreview() async {
+    final controller = _cameraController;
+    if (_disposed || controller == null || !_isInitialized) return;
+    try {
+      await controller.pausePreview();
+    } catch (_) {}
+  }
+
+  /// Resumes the live camera preview after [pausePreview].
+  Future<void> resumePreview() async {
+    final controller = _cameraController;
+    if (_disposed || controller == null || !_isInitialized) return;
+    try {
+      await controller.resumePreview();
+    } catch (_) {}
   }
 
   /// Stops the real-time image stream (e.g., while editing a captured scan).
@@ -247,6 +267,7 @@ class SmartDocScannerController extends ChangeNotifier {
     try {
       await stopLiveAnalysis();
       final xFile = await controller.takePicture();
+      await pausePreview();
       final bytes = await xFile.readAsBytes();
       return RawPhotoCapture(
         bytes: bytes,
@@ -255,6 +276,7 @@ class SmartDocScannerController extends ChangeNotifier {
         documentType: _documentType,
       );
     } catch (e) {
+      await resumePreview();
       _errorMessage = 'Capture failed: $e';
       return null;
     } finally {

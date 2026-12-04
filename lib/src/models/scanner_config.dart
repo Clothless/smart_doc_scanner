@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'document_type.dart';
 import 'scan_filter_type.dart';
+import 'scanner_labels.dart';
 
 /// Configuration options for `SmartDocScanner` and `SmartDocScannerScreen`.
 class ScannerConfig {
@@ -9,17 +10,10 @@ class ScannerConfig {
   /// document capture.
   ///
   /// By default, [autoCrop] is `true` while [showPerspectiveCrop] and
-  /// [showPreview] are `false`, returning the cropped & filtered scan
+  /// [showPreview] are `false`, returning the cropped & enhanced scan
   /// immediately upon capture.
   const ScannerConfig({
-    this.initialDocumentType = DocumentType.auto,
-    this.availableDocumentTypes = const <DocumentType>[
-      DocumentType.auto,
-      DocumentType.document,
-      DocumentType.idCard,
-      DocumentType.passport,
-      DocumentType.receipt,
-    ],
+    this.documentType = DocumentType.auto,
     this.enableAutoCapture = true,
     this.autoCaptureSteadyDuration = const Duration(milliseconds: 1500),
     this.autoCrop = true,
@@ -32,13 +26,17 @@ class ScannerConfig {
     this.maxOutputDimension = 2400,
     this.minSharpnessScore = 18.0,
     this.accentColor = const Color(0xFF10B981),
+    this.frameColor,
+    this.showFrameCornerDots = true,
+    this.labels = const ScannerLabels(),
+    this.loadingWidget,
   });
 
   /// Preset tuned for eKYC identity flows (e.g., ID cards & passports): locks
   /// the scanner to [documentType], automatically crops the detected document,
   /// and returns it directly without extra review screens unless enabled.
-  ScannerConfig.ekyc({
-    DocumentType documentType = DocumentType.idCard,
+  const ScannerConfig.ekyc({
+    this.documentType = DocumentType.idCard,
     this.enableAutoCapture = true,
     this.autoCaptureSteadyDuration = const Duration(milliseconds: 1500),
     this.showPerspectiveCrop = false,
@@ -49,23 +47,18 @@ class ScannerConfig {
     this.maxOutputDimension = 2400,
     this.minSharpnessScore = 18.0,
     this.accentColor = const Color(0xFF10B981),
-  })  : initialDocumentType = documentType,
-        availableDocumentTypes = <DocumentType>[documentType],
-        autoCrop = true,
+    this.frameColor,
+    this.showFrameCornerDots = true,
+    this.labels = const ScannerLabels(),
+    this.loadingWidget,
+  })  : autoCrop = true,
         allowFilterSelection = false;
 
   /// Preset for direct capture pipelines (such as multi-page PDF builders)
   /// that return the scanned image right after shutter without crop or preview
   /// UI.
   const ScannerConfig.directDocument({
-    this.initialDocumentType = DocumentType.auto,
-    this.availableDocumentTypes = const <DocumentType>[
-      DocumentType.auto,
-      DocumentType.document,
-      DocumentType.idCard,
-      DocumentType.passport,
-      DocumentType.receipt,
-    ],
+    this.documentType = DocumentType.auto,
     this.enableAutoCapture = true,
     this.autoCaptureSteadyDuration = const Duration(milliseconds: 1500),
     this.autoCrop = true,
@@ -75,6 +68,10 @@ class ScannerConfig {
     this.maxOutputDimension = 2400,
     this.minSharpnessScore = 18.0,
     this.accentColor = const Color(0xFF10B981),
+    this.frameColor,
+    this.showFrameCornerDots = true,
+    this.labels = const ScannerLabels(),
+    this.loadingWidget,
   })  : showPerspectiveCrop = false,
         showPreview = false,
         allowFilterSelection = false;
@@ -82,14 +79,7 @@ class ScannerConfig {
   /// Preset enabling the full interactive studio workflow: 4-point manual
   /// perspective crop adjustment followed by preview and filter selection.
   const ScannerConfig.interactive({
-    this.initialDocumentType = DocumentType.auto,
-    this.availableDocumentTypes = const <DocumentType>[
-      DocumentType.auto,
-      DocumentType.document,
-      DocumentType.idCard,
-      DocumentType.passport,
-      DocumentType.receipt,
-    ],
+    this.documentType = DocumentType.auto,
     this.enableAutoCapture = true,
     this.autoCaptureSteadyDuration = const Duration(milliseconds: 1500),
     this.autoCrop = true,
@@ -102,16 +92,14 @@ class ScannerConfig {
     this.maxOutputDimension = 2400,
     this.minSharpnessScore = 18.0,
     this.accentColor = const Color(0xFF10B981),
+    this.frameColor,
+    this.showFrameCornerDots = true,
+    this.labels = const ScannerLabels(),
+    this.loadingWidget,
   });
 
-  /// Initial document preset selected when opening the scanner.
-  final DocumentType initialDocumentType;
-
-  /// Document presets offered in the bottom mode switcher.
-  ///
-  /// Pass a single-element list to hide the mode switcher and lock the scanner
-  /// to one preset (e.g., `[DocumentType.idCard]`).
-  final List<DocumentType> availableDocumentTypes;
+  /// Document preset active during scanning and perspective warping.
+  final DocumentType documentType;
 
   /// Whether the shutter triggers automatically once a detected document stays
   /// steady for [autoCaptureSteadyDuration].
@@ -155,8 +143,26 @@ class ScannerConfig {
   /// Minimum Laplacian variance sharpness score required for auto-capture.
   final double minSharpnessScore;
 
-  /// Primary accent color used for the detected polygon, handles, and active controls.
+  /// Primary accent color used for handles and active controls.
   final Color accentColor;
+
+  /// Color of the detected document outline frame, defaulting to [accentColor]
+  /// when `null`.
+  final Color? frameColor;
+
+  /// Whether to draw circular target dots at the four corners of the detected
+  /// document frame.
+  final bool showFrameCornerDots;
+
+  /// Customizable user-facing guidance strings displayed during scanning.
+  final ScannerLabels labels;
+
+  /// Custom loading indicator widget shown while initializing or processing
+  /// the captured scan. Defaults to `CircularProgressIndicator(color: accentColor)`.
+  final Widget? loadingWidget;
+
+  /// Resolved color used for the detected document frame.
+  Color get effectiveFrameColor => frameColor ?? accentColor;
 
   /// Whether either the perspective cropper or the preview screen should be
   /// shown after capture.

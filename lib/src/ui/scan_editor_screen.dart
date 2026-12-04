@@ -365,11 +365,11 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
   }
 
   Widget _buildStageCanvas(Color accent) {
+    final loader =
+        widget.config.loadingWidget ?? CircularProgressIndicator(color: accent);
     final prepared = _prepared;
     if (prepared == null) {
-      return Center(
-        child: CircularProgressIndicator(color: accent),
-      );
+      return Center(child: loader);
     }
 
     if (_stage == _EditorStage.crop) {
@@ -394,7 +394,7 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
             Container(
               color: Colors.black45,
               alignment: Alignment.center,
-              child: CircularProgressIndicator(color: accent),
+              child: loader,
             ),
         ],
       );
@@ -418,7 +418,7 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
           Container(
             color: Colors.black38,
             alignment: Alignment.center,
-            child: CircularProgressIndicator(color: accent),
+            child: loader,
           ),
       ],
     );

@@ -48,7 +48,7 @@ class _DemoHomePageState extends State<DemoHomePage> {
     DocumentType initialType = DocumentType.auto,
   }) {
     return ScannerConfig(
-      initialDocumentType: initialType,
+      documentType: initialType,
       autoCrop: _autoCrop,
       showPerspectiveCrop: _showPerspectiveCrop,
       showPreview: _showPreview,
@@ -217,14 +217,16 @@ class _DemoHomePageState extends State<DemoHomePage> {
                     children: <Widget>[
                       FilledButton.icon(
                         onPressed: () => _launchWithConfig(
-                          ScannerConfig.ekyc(documentType: DocumentType.idCard),
+                          const ScannerConfig.ekyc(
+                            documentType: DocumentType.idCard,
+                          ),
                         ),
                         icon: const Icon(Icons.badge_outlined),
                         label: const Text('eKYC ID (Direct)'),
                       ),
                       FilledButton.tonalIcon(
                         onPressed: () => _launchWithConfig(
-                          ScannerConfig.ekyc(
+                          const ScannerConfig.ekyc(
                             documentType: DocumentType.passport,
                           ),
                         ),

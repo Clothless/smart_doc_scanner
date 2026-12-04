@@ -9,8 +9,8 @@ import 'quad_overlay_painter.dart';
 import 'scan_editor_screen.dart';
 
 /// Full-screen camera document scanner supporting real-time quad detection,
-/// hands-free auto-shutter, preset guides (Document, ID Card, Passport), and
-/// interactive crop/filter review.
+/// steady-state auto-shutter, freeze-frame processing, and optional crop/preview
+/// review.
 class SmartDocScannerScreen extends StatefulWidget {
   /// Creates a [SmartDocScannerScreen].
   const SmartDocScannerScreen({
@@ -18,7 +18,7 @@ class SmartDocScannerScreen extends StatefulWidget {
     this.config = const ScannerConfig(),
   });
 
-  /// Configuration controlling presets, auto-shutter timing, filters, and theme.
+  /// Configuration controlling detection, overlay styling, labels, and flows.
   final ScannerConfig config;
 
   @override
@@ -46,7 +46,9 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       _controller.stopLiveAnalysis();
-    } else if (state == AppLifecycleState.resumed) {
+    } else if (state == AppLifecycleState.resumed &&
+        !_processingHeadlessCapture &&
+        !_controller.isCapturing) {
       _controller.startLiveAnalysis();
     }
   }
@@ -111,44 +113,52 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
     if (result != null) {
       Navigator.of(context).pop(result);
     } else {
-      // User tapped Retake -> resume real-time camera edge detection.
+      // User tapped Retake -> resume camera preview and real-time edge detection.
       await _controller.startLiveAnalysis();
     }
+  }
+
+  Widget _buildProgressIndicator(Color accent) {
+    return widget.config.loadingWidget ??
+        CircularProgressIndicator(color: accent);
   }
 
   @override
   Widget build(BuildContext context) {
     final accent = widget.config.accentColor;
+    final frameColor = widget.config.effectiveFrameColor;
 
     return Scaffold(
       backgroundColor: Colors.black,
       body: ListenableBuilder(
         listenable: _controller,
         builder: (context, _) {
+          final isProcessing =
+              _controller.isCapturing || _processingHeadlessCapture;
+
           return Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              _buildCameraViewport(accent),
+              _buildCameraViewport(accent, frameColor),
               SafeArea(
                 child: Column(
                   children: <Widget>[
-                    _buildTopToolbar(accent),
+                    _buildTopToolbar(),
                     const SizedBox(height: 10),
-                    _buildGuidanceChip(accent),
+                    _buildGuidanceChip(frameColor),
                     const Spacer(),
-                    if (widget.config.availableDocumentTypes.length > 1)
-                      _buildPresetSelector(accent),
-                    const SizedBox(height: 16),
-                    _buildShutterBar(accent),
-                    const SizedBox(height: 20),
+                    _buildShutterBar(frameColor, isProcessing: isProcessing),
+                    const SizedBox(height: 24),
                   ],
                 ),
               ),
-              if (_controller.isCapturing || _processingHeadlessCapture)
-                Container(
-                  color: Colors.black54,
-                  alignment: Alignment.center,
-                  child: CircularProgressIndicator(color: accent),
+              if (isProcessing)
+                AbsorbPointer(
+                  child: Container(
+                    color: Colors.black38,
+                    alignment: Alignment.center,
+                    child: _buildProgressIndicator(accent),
+                  ),
                 ),
             ],
           );
@@ -157,7 +167,7 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
     );
   }
 
-  Widget _buildCameraViewport(Color accent) {
+  Widget _buildCameraViewport(Color accent, Color frameColor) {
     if (_controller.errorMessage != null) {
       return Center(
         child: Padding(
@@ -185,7 +195,7 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
     final cam = _controller.cameraController;
     if (!_controller.isInitialized || cam == null || !cam.value.isInitialized) {
       return Center(
-        child: CircularProgressIndicator(color: accent),
+        child: _buildProgressIndicator(accent),
       );
     }
 
@@ -206,9 +216,9 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
             CustomPaint(
               painter: QuadOverlayPainter(
                 quad: _controller.smoothedQuad,
-                documentType: _controller.documentType,
                 steadyProgress: _controller.steadyProgress,
-                accentColor: accent,
+                frameColor: frameColor,
+                showCornerDots: widget.config.showFrameCornerDots,
               ),
             ),
           ],
@@ -217,7 +227,7 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
     );
   }
 
-  Widget _buildTopToolbar(Color accent) {
+  Widget _buildTopToolbar() {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       child: Row(
@@ -228,29 +238,7 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
             tooltip: 'Close scanner',
           ),
           const Spacer(),
-          ActionChip(
-            avatar: Icon(
-              _controller.autoCaptureEnabled
-                  ? Icons.hdr_auto_rounded
-                  : Icons.touch_app_rounded,
-              size: 18,
-              color: _controller.autoCaptureEnabled ? Colors.white : Colors.white70,
-            ),
-            label: Text(
-              _controller.autoCaptureEnabled ? 'Auto' : 'Manual',
-              style: TextStyle(
-                color: _controller.autoCaptureEnabled ? Colors.white : Colors.white70,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            backgroundColor: _controller.autoCaptureEnabled
-                ? accent.withOpacity(0.85)
-                : Colors.black54,
-            side: BorderSide.none,
-            onPressed: _controller.toggleAutoCapture,
-          ),
-          if (widget.config.enableTorchToggle) ...<Widget>[
-            const SizedBox(width: 8),
+          if (widget.config.enableTorchToggle)
             IconButton(
               onPressed: _controller.toggleTorch,
               tooltip: 'Toggle flash',
@@ -261,25 +249,26 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
                 color: _controller.torchEnabled ? Colors.amber : Colors.white,
               ),
             ),
-          ],
         ],
       ),
     );
   }
 
-  Widget _buildGuidanceChip(Color accent) {
+  Widget _buildGuidanceChip(Color frameColor) {
     final hasLock = _controller.smoothedQuad != null;
+    final text = widget.config.labels.textFor(_controller.guidanceHint);
+
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
         color: hasLock
-            ? accent.withOpacity(0.9)
+            ? frameColor.withOpacity(0.9)
             : Colors.black.withOpacity(0.65),
         borderRadius: BorderRadius.circular(24),
       ),
       child: Text(
-        _controller.guidanceHint.message,
+        text,
         style: const TextStyle(
           color: Colors.white,
           fontSize: 13.5,
@@ -289,50 +278,9 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
     );
   }
 
-  Widget _buildPresetSelector(Color accent) {
-    final types = widget.config.availableDocumentTypes;
-    return SizedBox(
-      height: 38,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        shrinkWrap: true,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: types.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          final preset = types[index];
-          final active = preset == _controller.documentType;
-          return GestureDetector(
-            onTap: () => _controller.setDocumentType(preset),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: active ? accent : Colors.black54,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: active ? accent : Colors.white24,
-                ),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                preset.label,
-                style: TextStyle(
-                  color: active ? Colors.white : Colors.white70,
-                  fontSize: 13,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildShutterBar(Color accent) {
+  Widget _buildShutterBar(Color frameColor, {required bool isProcessing}) {
     return GestureDetector(
-      onTap: _controller.isInitialized && !_controller.isCapturing
+      onTap: _controller.isInitialized && !isProcessing
           ? _onManualShutterPressed
           : null,
       child: SizedBox(
@@ -349,7 +297,8 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
                     ? _controller.steadyProgress
                     : 1.0,
                 strokeWidth: 4.5,
-                color: _controller.steadyProgress > 0 ? accent : Colors.white,
+                color:
+                    _controller.steadyProgress > 0 ? frameColor : Colors.white,
                 backgroundColor: Colors.white24,
               ),
             ),

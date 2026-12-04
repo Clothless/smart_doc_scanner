@@ -37,6 +37,7 @@ export 'src/models/normalized_quad.dart' show NormalizedQuad;
 export 'src/models/scan_filter_type.dart' show ScanFilterType;
 export 'src/models/scanned_document.dart' show ScannedDocument;
 export 'src/models/scanner_config.dart' show ScannerConfig;
+export 'src/models/scanner_labels.dart' show ScannerLabels;
 export 'src/ui/perspective_cropper.dart' show PerspectiveCropper;
 export 'src/ui/quad_overlay_painter.dart' show QuadOverlayPainter;
 export 'src/ui/scan_editor_screen.dart' show ScanEditorScreen;
@@ -76,7 +77,7 @@ class SmartDocScanner {
         builder: (_) => ScanEditorScreen(
           rawImageBytes: imageBytes,
           config: config,
-          documentType: documentType ?? config.initialDocumentType,
+          documentType: documentType ?? config.documentType,
           hintQuad: hintQuad,
           sourceFilePath: sourceFilePath,
         ),
