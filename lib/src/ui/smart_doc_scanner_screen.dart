@@ -68,7 +68,7 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
   Future<void> _handleRawCapture(RawPhotoCapture capture) async {
     if (!mounted) return;
 
-    if (!widget.config.showCropAndFilterEditor) {
+    if (!widget.config.requiresEditorScreen) {
       setState(() {
         _processingHeadlessCapture = true;
       });
@@ -76,8 +76,9 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
         final scanned = await DocumentImageProcessor.scanBytes(
           capture.bytes,
           documentType: capture.documentType,
+          autoCrop: widget.config.autoCrop,
           filter: widget.config.defaultFilter,
-          overrideQuad: capture.detectedQuad,
+          hintQuad: capture.detectedQuad,
           maxOutputDimension: widget.config.maxOutputDimension,
           jpegQuality: widget.config.jpegQuality,
           sourceFilePath: capture.filePath,

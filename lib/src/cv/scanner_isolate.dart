@@ -157,12 +157,14 @@ class DocumentImageProcessor {
   const DocumentImageProcessor._();
 
   /// Decodes [encodedBytes], normalizes EXIF orientation, limits maximum
-  /// source dimension for memory safety, and detects the document quad.
+  /// source dimension for memory safety, and optionally detects the document
+  /// quad when [runAutoDetection] is `true`.
   static Future<PreparedCaptureImage> prepareCapture(
     Uint8List encodedBytes, {
     DocumentType documentType = DocumentType.auto,
     NormalizedQuad? hintQuad,
     int maxSourceDimension = 2600,
+    bool runAutoDetection = true,
   }) {
     return Isolate.run(() {
       final decoded = img.decodeImage(encodedBytes);
@@ -185,22 +187,30 @@ class DocumentImageProcessor {
         height: upright.height,
       );
 
-      final gray = FrameConverter.fromRgbaBytes(
-        rgbaBytes,
-        width: upright.width,
-        height: upright.height,
-        maxDimension: 340,
-      );
+      late final NormalizedQuad resolvedQuad;
+      late final double confidence;
+      if (runAutoDetection) {
+        final gray = FrameConverter.fromRgbaBytes(
+          rgbaBytes,
+          width: upright.width,
+          height: upright.height,
+          maxDimension: 340,
+        );
 
-      final detection = QuadDetector.detect(
-        gray,
-        documentType: documentType,
-        minSharpnessScore: 0.0,
-      );
+        final detection = QuadDetector.detect(
+          gray,
+          documentType: documentType,
+          minSharpnessScore: 0.0,
+        );
 
-      final resolvedQuad = detection.quad ??
-          hintQuad ??
-          NormalizedQuad.defaultInset(0.07);
+        resolvedQuad = detection.quad ??
+            hintQuad ??
+            NormalizedQuad.defaultInset(0.07);
+        confidence = detection.confidence;
+      } else {
+        resolvedQuad = hintQuad ?? NormalizedQuad.fullFrame;
+        confidence = 0.0;
+      }
 
       final displayJpeg = Uint8List.fromList(
         img.encodeJpg(upright, quality: 88),
@@ -210,7 +220,7 @@ class DocumentImageProcessor {
         rgbaBuffer: rgbaBuffer,
         uprightJpegBytes: displayJpeg,
         initialQuad: resolvedQuad,
-        detectionConfidence: detection.confidence,
+        detectionConfidence: confidence,
       );
     });
   }
@@ -257,20 +267,78 @@ class DocumentImageProcessor {
   }
 
   /// Complete end-to-end headless scan pipeline on [encodedBytes].
+  ///
+  /// When [autoCrop] is `false` and [overrideQuad] is `null`, returns the
+  /// upright full-frame image (with optional [rotationQuarterTurns] and
+  /// [filter]) without perspective cropping.
   static Future<ScannedDocument> scanBytes(
     Uint8List encodedBytes, {
     DocumentType documentType = DocumentType.auto,
     ScanFilterType filter = ScanFilterType.magicColor,
+    bool autoCrop = true,
     NormalizedQuad? overrideQuad,
+    NormalizedQuad? hintQuad,
     int rotationQuarterTurns = 0,
     int maxOutputDimension = 2400,
     int jpegQuality = 92,
     String? sourceFilePath,
   }) async {
+    if (!autoCrop && overrideQuad == null) {
+      final result = await Isolate.run(() {
+        final decoded = img.decodeImage(encodedBytes);
+        if (decoded == null) {
+          throw const FormatException('Unable to decode captured image bytes.');
+        }
+
+        var upright = img.bakeOrientation(decoded);
+        if (upright.width > maxOutputDimension ||
+            upright.height > maxOutputDimension) {
+          upright = upright.width >= upright.height
+              ? img.copyResize(upright, width: maxOutputDimension)
+              : img.copyResize(upright, height: maxOutputDimension);
+        }
+
+        var buffer = RgbaBuffer(
+          bytes: upright.getBytes(order: img.ChannelOrder.rgba),
+          width: upright.width,
+          height: upright.height,
+        );
+        final turns = ((rotationQuarterTurns % 4) + 4) % 4;
+        if (turns != 0) {
+          buffer = PerspectiveTransformer.rotateQuarterTurns(buffer, turns);
+        }
+
+        final filtered = ImageFilters.apply(buffer, filter);
+        final outImg = img.Image.fromBytes(
+          width: filtered.width,
+          height: filtered.height,
+          bytes: filtered.bytes.buffer,
+          bytesOffset: filtered.bytes.offsetInBytes,
+          numChannels: 4,
+          order: img.ChannelOrder.rgba,
+        );
+        final jpeg = Uint8List.fromList(
+          img.encodeJpg(outImg, quality: jpegQuality),
+        );
+        return ScannedDocument(
+          bytes: jpeg,
+          width: filtered.width,
+          height: filtered.height,
+          appliedQuad: NormalizedQuad.fullFrame,
+          appliedFilter: filter,
+          documentType: documentType,
+          rotationQuarterTurns: turns,
+          sourceFilePath: sourceFilePath,
+        );
+      });
+      return result;
+    }
+
     final prepared = await prepareCapture(
       encodedBytes,
       documentType: documentType,
-      hintQuad: overrideQuad,
+      hintQuad: overrideQuad ?? hintQuad,
+      runAutoDetection: overrideQuad == null,
     );
     final quad = overrideQuad ?? prepared.initialQuad;
     final warped = await warpBuffer(

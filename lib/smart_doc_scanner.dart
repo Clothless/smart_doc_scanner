@@ -66,7 +66,7 @@ class SmartDocScanner {
   static Future<ScannedDocument?> editImageBytes(
     BuildContext context, {
     required Uint8List imageBytes,
-    ScannerConfig config = const ScannerConfig(),
+    ScannerConfig config = const ScannerConfig.interactive(),
     DocumentType? documentType,
     NormalizedQuad? hintQuad,
     String? sourceFilePath,
@@ -85,13 +85,15 @@ class SmartDocScanner {
   }
 
   /// Headless pure-Dart pipeline that auto-detects document corners in
-  /// [imageBytes], applies perspective homography warp, runs [filter], and
-  /// returns a [ScannedDocument] without showing any UI.
+  /// [imageBytes] (when [autoCrop] is `true`), applies perspective homography
+  /// warp, runs [filter], and returns a [ScannedDocument] without showing any UI.
   static Future<ScannedDocument> scanBytes(
     Uint8List imageBytes, {
     DocumentType documentType = DocumentType.auto,
     ScanFilterType filter = ScanFilterType.magicColor,
+    bool autoCrop = true,
     NormalizedQuad? overrideQuad,
+    NormalizedQuad? hintQuad,
     int rotationQuarterTurns = 0,
     int maxOutputDimension = 2400,
     int jpegQuality = 92,
@@ -100,7 +102,9 @@ class SmartDocScanner {
       imageBytes,
       documentType: documentType,
       filter: filter,
+      autoCrop: autoCrop,
       overrideQuad: overrideQuad,
+      hintQuad: hintQuad,
       rotationQuarterTurns: rotationQuarterTurns,
       maxOutputDimension: maxOutputDimension,
       jpegQuality: jpegQuality,

@@ -40,11 +40,24 @@ class _DemoHomePageState extends State<DemoHomePage> {
   final List<ScannedDocument> _scans = <ScannedDocument>[];
   bool _generatingSample = false;
 
-  Future<void> _launchCameraScanner(DocumentType preset) async {
-    final result = await SmartDocScanner.scan(
-      context,
-      config: ScannerConfig(initialDocumentType: preset),
+  bool _autoCrop = true;
+  bool _showPerspectiveCrop = false;
+  bool _showPreview = false;
+
+  ScannerConfig _buildCustomConfig({
+    DocumentType initialType = DocumentType.auto,
+  }) {
+    return ScannerConfig(
+      initialDocumentType: initialType,
+      autoCrop: _autoCrop,
+      showPerspectiveCrop: _showPerspectiveCrop,
+      showPreview: _showPreview,
+      allowFilterSelection: _showPreview,
     );
+  }
+
+  Future<void> _launchWithConfig(ScannerConfig config) async {
+    final result = await SmartDocScanner.scan(context, config: config);
     if (result != null && mounted) {
       setState(() {
         _scans.insert(0, result);
@@ -52,9 +65,9 @@ class _DemoHomePageState extends State<DemoHomePage> {
     }
   }
 
-  /// Generates a synthetic tilted & shadowed document image so developers can
-  /// test auto-detection, 4-point crop + loupe, and Magic Color / B&W filters
-  /// even on an emulator without a physical camera.
+  /// Generates a synthetic tilted & shadowed ID card image so developers can
+  /// verify auto-crop, perspective cropper + loupe, preview, and filters even
+  /// without a physical camera.
   Future<void> _launchSampleSimulator() async {
     setState(() {
       _generatingSample = true;
@@ -62,14 +75,29 @@ class _DemoHomePageState extends State<DemoHomePage> {
     try {
       final pngBytes = await _renderSyntheticSkewedDocumentPng();
       if (!mounted) return;
-      final result = await SmartDocScanner.editImageBytes(
-        context,
-        imageBytes: pngBytes,
-        documentType: DocumentType.idCard,
-      );
-      if (result != null && mounted) {
+
+      final config = _buildCustomConfig(initialType: DocumentType.idCard);
+      final ScannedDocument? result;
+      if (!config.requiresEditorScreen) {
+        result = await SmartDocScanner.scanBytes(
+          pngBytes,
+          documentType: DocumentType.idCard,
+          autoCrop: config.autoCrop,
+          filter: config.defaultFilter,
+        );
+      } else {
+        result = await SmartDocScanner.editImageBytes(
+          context,
+          imageBytes: pngBytes,
+          config: config,
+          documentType: DocumentType.idCard,
+        );
+      }
+
+      final scanned = result;
+      if (scanned != null && mounted) {
         setState(() {
-          _scans.insert(0, result);
+          _scans.insert(0, scanned);
         });
       }
     } finally {
@@ -140,7 +168,6 @@ class _DemoHomePageState extends State<DemoHomePage> {
         linePaint,
       );
     }
-    // Passport/ID MRZ lines at bottom.
     for (var i = 0; i < 2; i++) {
       canvas.drawRect(
         Rect.fromLTWH(-300, 120.0 + i * 28, 600, 13),
@@ -174,13 +201,13 @@ class _DemoHomePageState extends State<DemoHomePage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   const Text(
-                    'Camera Scanner Presets',
+                    'Quick-Launch Workflows',
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    '100% Pure-Dart real-time quad detection, auto-shutter, '
-                    '4-point perspective cropper + loupe, and Magic Color / B&W filters.',
+                    'Choose a ready-made direct pipeline (eKYC / CamScanner-style) '
+                    'or customize post-capture flags below.',
                     style: TextStyle(color: Colors.white70, fontSize: 13),
                   ),
                   const SizedBox(height: 14),
@@ -189,42 +216,100 @@ class _DemoHomePageState extends State<DemoHomePage> {
                     runSpacing: 10,
                     children: <Widget>[
                       FilledButton.icon(
-                        onPressed: () => _launchCameraScanner(DocumentType.auto),
-                        icon: const Icon(Icons.document_scanner_rounded),
-                        label: const Text('Auto Scan'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () =>
-                            _launchCameraScanner(DocumentType.document),
-                        icon: const Icon(Icons.description_outlined),
-                        label: const Text('Paper / A4'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () =>
-                            _launchCameraScanner(DocumentType.idCard),
+                        onPressed: () => _launchWithConfig(
+                          ScannerConfig.ekyc(documentType: DocumentType.idCard),
+                        ),
                         icon: const Icon(Icons.badge_outlined),
-                        label: const Text('ID Card'),
+                        label: const Text('eKYC ID (Direct)'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: () => _launchWithConfig(
+                          ScannerConfig.ekyc(
+                            documentType: DocumentType.passport,
+                          ),
+                        ),
+                        icon: const Icon(Icons.menu_book_outlined),
+                        label: const Text('Passport (Direct)'),
                       ),
                       OutlinedButton.icon(
-                        onPressed: () =>
-                            _launchCameraScanner(DocumentType.passport),
-                        icon: const Icon(Icons.menu_book_outlined),
-                        label: const Text('Passport'),
+                        onPressed: () => _launchWithConfig(
+                          const ScannerConfig.directDocument(),
+                        ),
+                        icon: const Icon(Icons.document_scanner_rounded),
+                        label: const Text('CamScanner Direct'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => _launchWithConfig(
+                          const ScannerConfig.interactive(),
+                        ),
+                        icon: const Icon(Icons.tune_rounded),
+                        label: const Text('Full Interactive'),
                       ),
                     ],
                   ),
-                  const Divider(height: 28),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.tonalIcon(
-                      onPressed: _generatingSample ? null : _launchSampleSimulator,
-                      icon: const Icon(Icons.science_outlined),
-                      label: Text(
-                        _generatingSample
-                            ? 'Preparing sample...'
-                            : 'Try Synthetic Skewed ID Sample (No Camera Needed)',
-                      ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Text(
+                    'Custom Pipeline Flags',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Auto-Crop Detected Document'),
+                    subtitle: const Text(
+                      'Disable to return the raw upright frame uncropped',
                     ),
+                    value: _autoCrop,
+                    onChanged: (v) => setState(() => _autoCrop = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Perspective Crop UI'),
+                    subtitle: const Text(
+                      'Show 4-point corner editor & loupe after capture',
+                    ),
+                    value: _showPerspectiveCrop,
+                    onChanged: (v) => setState(() => _showPerspectiveCrop = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Preview & Filters UI'),
+                    subtitle: const Text(
+                      'Show final review screen before returning scan',
+                    ),
+                    value: _showPreview,
+                    onChanged: (v) => setState(() => _showPreview = v),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: <Widget>[
+                      FilledButton.icon(
+                        onPressed: () => _launchWithConfig(_buildCustomConfig()),
+                        icon: const Icon(Icons.camera_alt_rounded),
+                        label: const Text('Custom Scan'),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed:
+                            _generatingSample ? null : _launchSampleSimulator,
+                        icon: const Icon(Icons.science_outlined),
+                        label: Text(
+                          _generatingSample
+                              ? 'Preparing sample...'
+                              : 'Synthetic Skewed ID Sample',
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -260,7 +345,7 @@ class _DemoHomePageState extends State<DemoHomePage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-           ConstrainedBox(
+          ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 320),
             child: Container(
               color: Colors.black38,

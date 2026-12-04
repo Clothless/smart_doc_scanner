@@ -13,8 +13,8 @@ import 'perspective_cropper.dart';
 
 enum _EditorStage { crop, enhance }
 
-/// Two-stage post-capture studio screen for interactive 4-point perspective
-/// cropping, 90-degree rotation, and document filter enhancement.
+/// Configurable post-capture studio screen supporting 4-point perspective
+/// cropping, preview/review, 90-degree rotation, and optional filter switching.
 class ScanEditorScreen extends StatefulWidget {
   /// Creates a [ScanEditorScreen].
   const ScanEditorScreen({
@@ -29,7 +29,7 @@ class ScanEditorScreen extends StatefulWidget {
   /// Raw captured or imported image bytes (JPEG/PNG).
   final Uint8List rawImageBytes;
 
-  /// Scanner configuration controlling filters, quality, and accent color.
+  /// Scanner configuration controlling crop, preview, filters, and theme.
   final ScannerConfig config;
 
   /// Active document preset used for aspect-ratio hints and metadata.
@@ -50,7 +50,7 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
   NormalizedQuad _quad = NormalizedQuad.defaultInset();
   late ScanFilterType _selectedFilter;
   int _rotationQuarterTurns = 0;
-  _EditorStage _stage = _EditorStage.crop;
+  late _EditorStage _stage;
 
   RgbaBuffer? _warpedBaseBuffer;
   final Map<ScanFilterType, Uint8List> _filterPreviewCache =
@@ -64,6 +64,9 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
   void initState() {
     super.initState();
     _selectedFilter = widget.config.defaultFilter;
+    _stage = widget.config.showPerspectiveCrop
+        ? _EditorStage.crop
+        : _EditorStage.enhance;
     _prepareImage();
   }
 
@@ -73,12 +76,56 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
       _errorText = null;
     });
     try {
+      final needsDetection =
+          widget.config.autoCrop || widget.config.showPerspectiveCrop;
+      final maxDim = (!widget.config.showPerspectiveCrop && !widget.config.autoCrop)
+          ? widget.config.maxOutputDimension
+          : 2600;
+
       final prepared = await DocumentImageProcessor.prepareCapture(
         widget.rawImageBytes,
         documentType: widget.documentType,
         hintQuad: widget.hintQuad,
+        maxSourceDimension: maxDim,
+        runAutoDetection: needsDetection,
       );
       if (!mounted) return;
+
+      if (!widget.config.showPerspectiveCrop) {
+        final resolvedQuad = widget.config.autoCrop
+            ? prepared.initialQuad
+            : NormalizedQuad.fullFrame;
+        final baseBuffer = widget.config.autoCrop
+            ? await DocumentImageProcessor.warpBuffer(
+                prepared.rgbaBuffer,
+                quad: resolvedQuad,
+                documentType: widget.documentType,
+                maxOutputDimension: widget.config.maxOutputDimension,
+                rotationQuarterTurns: _rotationQuarterTurns,
+              )
+            : prepared.rgbaBuffer;
+
+        final jpeg = await DocumentImageProcessor.applyFilterAndEncodeJpeg(
+          baseBuffer,
+          filter: _selectedFilter,
+          jpegQuality: widget.config.jpegQuality,
+        );
+        if (!mounted) return;
+
+        setState(() {
+          _prepared = prepared;
+          _quad = resolvedQuad;
+          _warpedBaseBuffer = baseBuffer;
+          _filterPreviewCache
+            ..clear()
+            ..[_selectedFilter] = jpeg;
+          _activePreviewJpeg = jpeg;
+          _stage = _EditorStage.enhance;
+          _isBusy = false;
+        });
+        return;
+      }
+
       setState(() {
         _prepared = prepared;
         _quad = prepared.initialQuad;
@@ -93,7 +140,7 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
     }
   }
 
-  Future<void> _applyCropAndEnterEnhance() async {
+  Future<void> _applyCropAndProceed() async {
     final prepared = _prepared;
     if (prepared == null) return;
 
@@ -116,6 +163,23 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
       );
 
       if (!mounted) return;
+
+      if (!widget.config.showPreview) {
+        Navigator.of(context).pop(
+          ScannedDocument(
+            bytes: jpeg,
+            width: warped.width,
+            height: warped.height,
+            appliedQuad: _quad,
+            appliedFilter: _selectedFilter,
+            documentType: widget.documentType,
+            rotationQuarterTurns: _rotationQuarterTurns,
+            sourceFilePath: widget.sourceFilePath,
+          ),
+        );
+        return;
+      }
+
       setState(() {
         _warpedBaseBuffer = warped;
         _filterPreviewCache
@@ -223,9 +287,13 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_rounded),
-          tooltip: _stage == _EditorStage.enhance ? 'Back to crop' : 'Retake',
+          tooltip: (_stage == _EditorStage.enhance &&
+                  widget.config.showPerspectiveCrop)
+              ? 'Back to crop'
+              : 'Retake',
           onPressed: () {
-            if (_stage == _EditorStage.enhance) {
+            if (_stage == _EditorStage.enhance &&
+                widget.config.showPerspectiveCrop) {
               setState(() {
                 _stage = _EditorStage.crop;
               });
@@ -235,7 +303,11 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
           },
         ),
         title: Text(
-          _stage == _EditorStage.crop ? 'Adjust Corners' : 'Enhance Scan',
+          _stage == _EditorStage.crop
+              ? 'Adjust Corners'
+              : (widget.config.allowFilterSelection
+                  ? 'Preview & Enhance'
+                  : 'Preview Scan'),
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
         actions: <Widget>[
@@ -378,9 +450,15 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
             Expanded(
               flex: 2,
               child: FilledButton.icon(
-                onPressed: _isBusy ? null : _applyCropAndEnterEnhance,
-                icon: const Icon(Icons.auto_fix_high_rounded),
-                label: const Text('Apply Perspective Crop'),
+                onPressed: _isBusy ? null : _applyCropAndProceed,
+                icon: Icon(
+                  widget.config.showPreview
+                      ? Icons.arrow_forward_rounded
+                      : Icons.check_circle_rounded,
+                ),
+                label: Text(
+                  widget.config.showPreview ? 'Next' : 'Confirm Crop',
+                ),
                 style: FilledButton.styleFrom(
                   backgroundColor: accent,
                   foregroundColor: Colors.white,
@@ -402,30 +480,32 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          SizedBox(
-            height: 40,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: ScanFilterType.values.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                final filter = ScanFilterType.values[index];
-                final selected = filter == _selectedFilter;
-                return ChoiceChip(
-                  label: Text(filter.label),
-                  selected: selected,
-                  selectedColor: accent,
-                  backgroundColor: const Color(0xFF0F172A),
-                  labelStyle: TextStyle(
-                    color: selected ? Colors.white : Colors.white70,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  ),
-                  onSelected: _isBusy ? null : (_) => _selectFilter(filter),
-                );
-              },
+          if (widget.config.allowFilterSelection) ...<Widget>[
+            SizedBox(
+              height: 40,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: ScanFilterType.values.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final filter = ScanFilterType.values[index];
+                  final selected = filter == _selectedFilter;
+                  return ChoiceChip(
+                    label: Text(filter.label),
+                    selected: selected,
+                    selectedColor: accent,
+                    backgroundColor: const Color(0xFF0F172A),
+                    labelStyle: TextStyle(
+                      color: selected ? Colors.white : Colors.white70,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    ),
+                    onSelected: _isBusy ? null : (_) => _selectFilter(filter),
+                  );
+                },
+              ),
             ),
-          ),
-          const SizedBox(height: 16),
+            const SizedBox(height: 16),
+          ],
           Row(
             children: <Widget>[
               Expanded(
@@ -433,12 +513,22 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
                   onPressed: _isBusy
                       ? null
                       : () {
-                          setState(() {
-                            _stage = _EditorStage.crop;
-                          });
+                          if (widget.config.showPerspectiveCrop) {
+                            setState(() {
+                              _stage = _EditorStage.crop;
+                            });
+                          } else {
+                            Navigator.of(context).pop();
+                          }
                         },
-                  icon: const Icon(Icons.crop_rounded),
-                  label: const Text('Adjust Crop'),
+                  icon: Icon(
+                    widget.config.showPerspectiveCrop
+                        ? Icons.crop_rounded
+                        : Icons.replay_rounded,
+                  ),
+                  label: Text(
+                    widget.config.showPerspectiveCrop ? 'Adjust Crop' : 'Retake',
+                  ),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.white,
                     side: const BorderSide(color: Colors.white24),

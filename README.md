@@ -2,21 +2,22 @@
 
 A **100% Pure-Dart** automatic document, ID card, and passport scanner for Flutter (`Android` & `iOS`).
 
-Built without custom native C++/OpenCV binaries — combining Flutter's official `camera` stream with fast background-isolate computer vision, steady-state auto-shutter, interactive 4-point perspective cropping with a corner magnifier loupe, 8-DOF projective homography warp, and $O(1)$ integral-image enhancement filters.
+Built without custom native C++/OpenCV binaries — combining Flutter's official `camera` stream with fast background-isolate computer vision, steady-state auto-shutter, optional 4-point perspective cropping with a corner magnifier loupe, optional preview/filter review, and $O(1)$ integral-image enhancement filters.
 
 ---
 
 ## Features
 
+- **Configurable Post-Capture Pipeline**:
+  - **Direct Return (eKYC / CamScanner-style)**: Automatically detects, perspective-crops, and returns `ScannedDocument` immediately after shutter (`autoCrop: true`, `showPerspectiveCrop: false`, `showPreview: false`).
+  - **Raw Uncropped Return**: Optionally disable `autoCrop: false` to return the upright camera image directly with zero cropping.
+  - **Crop-Only Mode**: Show only the 4-point perspective cropper (`showPerspectiveCrop: true`, `showPreview: false`) and return immediately on confirm.
+  - **Preview-Only Mode**: Auto-crop and show a lightweight Retake / Rotate / Save preview (`showPerspectiveCrop: false`, `showPreview: true`, with optional `allowFilterSelection`).
+  - **Full Studio Mode**: Both interactive 4-point cropping + preview/filter studio (`ScannerConfig.interactive()`).
 - **Real-Time Edge & Quad Detection**: Runs in a background `Isolate` with automatic frame-dropping for smooth 60 FPS camera previews.
 - **Paper, ID Cards, Passports & Receipts**: Specialized `DocumentType` presets (`auto`, `document`, `idCard` ISO ID-1, `passport` ISO ID-3, `receipt`) including 4-line corner reconstruction for **rounded-corner ID cards & passports**.
 - **Hands-Free Auto-Shutter**: Exponential Moving Average (EMA) corner stabilization + Laplacian blur rejection automatically snaps the photo once held steady.
-- **Interactive 4-Point Perspective Cropper**: Convexity-guarded corner handles with a **dynamic zooming magnifier loupe** that moves out of the way of your finger.
-- **Integral-Image Document Filters**:
-  - `ScanFilterType.original` — True-color perspective-rectified image
-  - `ScanFilterType.magicColor` — Removes uneven desk shadows while boosting colored stamps, photos & signatures
-  - `ScanFilterType.grayscale` — Auto-leveled luminance grayscale
-  - `ScanFilterType.blackAndWhite` — Adaptive Sauvola local thresholding for crisp black text on white paper
+- **Integral-Image Document Filters**: `Original`, `Magic Color`, `Grayscale`, and adaptive Sauvola `Black & White`.
 
 ---
 
@@ -39,50 +40,64 @@ Add the camera usage description:
 
 ## Quick Start
 
-### 1. Launch Full-Screen Camera Scanner
+### 1. Direct eKYC ID / Passport Scan (Auto-Crop & Return Immediately)
 ```dart
 import 'package:smart_doc_scanner/smart_doc_scanner.dart';
 
-final ScannedDocument? scan = await SmartDocScanner.scan(
+final ScannedDocument? idCard = await SmartDocScanner.scan(
   context,
-  config: const ScannerConfig(
-    initialDocumentType: DocumentType.auto,
-    enableAutoCapture: true,
+  config: ScannerConfig.ekyc(
+    documentType: DocumentType.idCard, // or DocumentType.passport
+  ),
+);
+```
+
+### 2. Direct Document Scan (CamScanner / PDF Builder Capture)
+```dart
+final ScannedDocument? page = await SmartDocScanner.scan(
+  context,
+  config: const ScannerConfig.directDocument(
+    autoCrop: true, // set false to capture full upright frame uncropped
     defaultFilter: ScanFilterType.magicColor,
   ),
 );
-
-if (scan != null) {
-  // Display or upload scan.bytes (JPEG Uint8List)
-  Image.memory(scan.bytes);
-}
 ```
 
-### 2. Scan a Specific Preset (ID Card or Passport)
+### 3. Full Interactive Mode (4-Point Crop + Preview & Filters)
 ```dart
-final idScan = await SmartDocScanner.scan(
+final ScannedDocument? scan = await SmartDocScanner.scan(
+  context,
+  config: const ScannerConfig.interactive(),
+);
+```
+
+### 4. Custom Mix (e.g., Auto-Crop + Preview Only, No Manual Cropper)
+```dart
+final ScannedDocument? scan = await SmartDocScanner.scan(
   context,
   config: const ScannerConfig(
-    initialDocumentType: DocumentType.idCard,
-    availableDocumentTypes: [DocumentType.idCard],
+    autoCrop: true,
+    showPerspectiveCrop: false,
+    showPreview: true,
+    allowFilterSelection: true,
   ),
 );
 ```
 
-### 3. Crop & Enhance Existing Image Bytes (Gallery / File)
+### 5. Edit Existing Image Bytes or Run Headless
 ```dart
+// Interactive editor on existing image bytes
 final edited = await SmartDocScanner.editImageBytes(
   context,
   imageBytes: pickedBytes,
   documentType: DocumentType.passport,
 );
-```
 
-### 4. Headless Pure-Dart Scan (No UI)
-```dart
+// Headless pure-Dart pipeline (no UI)
 final scanned = await SmartDocScanner.scanBytes(
   rawJpegBytes,
   documentType: DocumentType.document,
+  autoCrop: true,
   filter: ScanFilterType.blackAndWhite,
 );
 ```

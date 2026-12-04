@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:smart_doc_scanner/smart_doc_scanner.dart';
@@ -383,6 +383,206 @@ void main() {
       expect(scanned.width, closeTo(210, 16));
       expect(scanned.height, closeTo(280, 16));
       expect(scanned.appliedFilter, equals(ScanFilterType.magicColor));
+    });
+
+    test('Headless SmartDocScanner.scanBytes with autoCrop: false preserves full frame',
+        () async {
+      final canvasImg = img.Image(width: 240, height: 320);
+      img.fill(canvasImg, color: img.ColorRgb8(25, 30, 38));
+      img.fillRect(
+        canvasImg,
+        x1: 40,
+        y1: 50,
+        x2: 200,
+        y2: 270,
+        color: img.ColorRgb8(242, 244, 246),
+      );
+
+      final jpegInput = Uint8List.fromList(img.encodeJpg(canvasImg, quality: 92));
+      final scanned = await SmartDocScanner.scanBytes(
+        jpegInput,
+        autoCrop: false,
+        filter: ScanFilterType.original,
+      );
+
+      expect(scanned.width, equals(240));
+      expect(scanned.height, equals(320));
+      expect(scanned.appliedQuad, equals(NormalizedQuad.fullFrame));
+      expect(scanned.appliedFilter, equals(ScanFilterType.original));
+    });
+  });
+
+  group('ScannerConfig presets & ScanEditorScreen modes', () {
+    test('ScannerConfig defaults and named presets match intended flows', () {
+      const defaults = ScannerConfig();
+      expect(defaults.autoCrop, isTrue);
+      expect(defaults.showPerspectiveCrop, isFalse);
+      expect(defaults.showPreview, isFalse);
+      expect(defaults.requiresEditorScreen, isFalse);
+
+      final ekyc = ScannerConfig.ekyc();
+      expect(ekyc.initialDocumentType, equals(DocumentType.idCard));
+      expect(ekyc.availableDocumentTypes, equals(<DocumentType>[DocumentType.idCard]));
+      expect(ekyc.autoCrop, isTrue);
+      expect(ekyc.showPerspectiveCrop, isFalse);
+      expect(ekyc.showPreview, isFalse);
+      expect(ekyc.defaultFilter, equals(ScanFilterType.original));
+      expect(ekyc.requiresEditorScreen, isFalse);
+
+      const direct = ScannerConfig.directDocument(autoCrop: false);
+      expect(direct.autoCrop, isFalse);
+      expect(direct.requiresEditorScreen, isFalse);
+
+      const interactive = ScannerConfig.interactive();
+      expect(interactive.showPerspectiveCrop, isTrue);
+      expect(interactive.showPreview, isTrue);
+      expect(interactive.allowFilterSelection, isTrue);
+      expect(interactive.requiresEditorScreen, isTrue);
+    });
+
+    Uint8List buildTestDocumentJpeg() {
+      final canvasImg = img.Image(width: 240, height: 320);
+      img.fill(canvasImg, color: img.ColorRgb8(25, 30, 38));
+      img.fillRect(
+        canvasImg,
+        x1: 35,
+        y1: 45,
+        x2: 205,
+        y2: 275,
+        color: img.ColorRgb8(242, 244, 246),
+      );
+      return Uint8List.fromList(img.encodeJpg(canvasImg, quality: 90));
+    }
+
+    Future<void> pumpUntil(
+      WidgetTester tester,
+      bool Function() condition, {
+      Duration timeout = const Duration(seconds: 5),
+    }) async {
+      final deadline = DateTime.now().add(timeout);
+      while (!condition()) {
+        if (DateTime.now().isAfter(deadline)) {
+          throw StateError('Timed out waiting for widget state condition.');
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+      }
+    }
+
+    testWidgets('Crop-only mode returns immediately after Confirm Crop',
+        (tester) async {
+      final jpegBytes = buildTestDocumentJpeg();
+      ScannedDocument? poppedResult;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () async {
+                    poppedResult = await SmartDocScanner.editImageBytes(
+                      context,
+                      imageBytes: jpegBytes,
+                      config: const ScannerConfig(
+                        showPerspectiveCrop: true,
+                        showPreview: false,
+                      ),
+                    );
+                  },
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+      await pumpUntil(
+        tester,
+        () => find.byType(PerspectiveCropper).evaluate().isNotEmpty,
+      );
+
+      expect(find.text('Adjust Corners'), findsOneWidget);
+      expect(find.text('Confirm Crop'), findsOneWidget);
+
+      await tester.tap(find.text('Confirm Crop'));
+      await tester.pump();
+      await pumpUntil(tester, () => poppedResult != null);
+      await tester.pumpAndSettle();
+
+      expect(poppedResult, isNotNull);
+      expect(poppedResult!.bytes, isNotEmpty);
+    });
+
+    testWidgets('Preview-only mode skips cropper and respects allowFilterSelection',
+        (tester) async {
+      final jpegBytes = buildTestDocumentJpeg();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ScanEditorScreen(
+            rawImageBytes: jpegBytes,
+            documentType: DocumentType.idCard,
+            config: const ScannerConfig(
+              autoCrop: true,
+              showPerspectiveCrop: false,
+              showPreview: true,
+              allowFilterSelection: false,
+            ),
+          ),
+        ),
+      );
+
+      await pumpUntil(
+        tester,
+        () => find.byType(Image).evaluate().isNotEmpty,
+      );
+
+      expect(find.text('Preview Scan'), findsOneWidget);
+      expect(find.text('Retake'), findsOneWidget);
+      expect(find.text('Save Scan'), findsOneWidget);
+      expect(find.text('Adjust Crop'), findsNothing);
+      expect(find.text('Magic Color'), findsNothing);
+    });
+
+    testWidgets('Interactive mode transitions from Next to Preview & Enhance',
+        (tester) async {
+      final jpegBytes = buildTestDocumentJpeg();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ScanEditorScreen(
+            rawImageBytes: jpegBytes,
+            documentType: DocumentType.document,
+            config: const ScannerConfig.interactive(),
+          ),
+        ),
+      );
+
+      await pumpUntil(
+        tester,
+        () => find.byType(PerspectiveCropper).evaluate().isNotEmpty,
+      );
+
+      expect(find.text('Adjust Corners'), findsOneWidget);
+      expect(find.text('Next'), findsOneWidget);
+
+      await tester.tap(find.text('Next'));
+      await tester.pump();
+      await pumpUntil(
+        tester,
+        () => find.text('Preview & Enhance').evaluate().isNotEmpty,
+      );
+
+      expect(find.text('Preview & Enhance'), findsOneWidget);
+      expect(find.text('Adjust Crop'), findsOneWidget);
+      expect(find.text('Magic Color'), findsOneWidget);
+      expect(find.text('B&W'), findsOneWidget);
     });
   });
 }

@@ -14,6 +14,14 @@ class NormalizedQuad {
     required this.bottomLeft,
   });
 
+  /// Full uncropped normalized frame covering `[0.0, 1.0]` in both axes.
+  static const NormalizedQuad fullFrame = NormalizedQuad(
+    topLeft: Offset(0.0, 0.0),
+    topRight: Offset(1.0, 0.0),
+    bottomRight: Offset(1.0, 1.0),
+    bottomLeft: Offset(0.0, 1.0),
+  );
+
   /// Creates a default inset rectangle covering most of the frame.
   factory NormalizedQuad.defaultInset([double margin = 0.08]) {
     return NormalizedQuad(
