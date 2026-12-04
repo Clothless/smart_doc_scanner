@@ -215,7 +215,8 @@ class NormalizedQuad {
       final a = pts[i];
       final b = pts[(i + 1) % 4];
       final c = pts[(i + 2) % 4];
-      final cross = (b.dx - a.dx) * (c.dy - b.dy) - (b.dy - a.dy) * (c.dx - b.dx);
+      final cross =
+          (b.dx - a.dx) * (c.dy - b.dy) - (b.dy - a.dy) * (c.dx - b.dx);
       if (cross > 1e-6) {
         positive++;
       } else if (cross < -1e-6) {

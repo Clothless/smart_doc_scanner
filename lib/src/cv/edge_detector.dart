@@ -87,8 +87,9 @@ class EdgeDetector {
       }
     }
     final lapMean = lapCount > 0 ? lapSum / lapCount : 0.0;
-    final lapVar =
-        lapCount > 0 ? math.max(0.0, lapSqSum / lapCount - lapMean * lapMean) : 0.0;
+    final lapVar = lapCount > 0
+        ? math.max(0.0, lapSqSum / lapCount - lapMean * lapMean)
+        : 0.0;
     // Normalize sharpness into a convenient ~0..100+ range.
     final sharpnessScore = math.sqrt(lapVar);
 

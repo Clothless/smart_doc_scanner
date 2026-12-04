@@ -126,8 +126,7 @@ class StabilityTracker {
 
     final isBlurry = detection.sharpnessScore < minSharpnessScore;
     final lowConfidence = detection.confidence < minConfidenceForAutoCapture;
-    final inWarmup =
-        timestamp.difference(_sessionStartTime!) < warmupDuration;
+    final inWarmup = timestamp.difference(_sessionStartTime!) < warmupDuration;
 
     if (!autoCaptureEnabled ||
         _hasTriggeredCurrentLock ||
@@ -165,9 +164,8 @@ class StabilityTracker {
 
     _steadyFrameCount++;
     final elapsedMs = timestamp.difference(_steadyStartTime!).inMilliseconds;
-    final targetMs = steadyDuration.inMilliseconds <= 0
-        ? 1
-        : steadyDuration.inMilliseconds;
+    final targetMs =
+        steadyDuration.inMilliseconds <= 0 ? 1 : steadyDuration.inMilliseconds;
     final timeProgress = (elapsedMs / targetMs).clamp(0.0, 1.0);
     final frameProgress = minSteadyFrames <= 1
         ? 1.0

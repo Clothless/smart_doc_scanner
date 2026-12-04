@@ -234,7 +234,8 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
         children: <Widget>[
           IconButton(
             onPressed: () => Navigator.of(context).pop(),
-            icon: const Icon(Icons.close_rounded, color: Colors.white, size: 28),
+            icon:
+                const Icon(Icons.close_rounded, color: Colors.white, size: 28),
             tooltip: 'Close scanner',
           ),
           const Spacer(),
@@ -262,9 +263,8 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
       duration: const Duration(milliseconds: 200),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
-        color: hasLock
-            ? frameColor.withOpacity(0.9)
-            : Colors.black.withOpacity(0.65),
+        color:
+            hasLock ? frameColor.withAlpha(230) : Colors.black.withAlpha(166),
         borderRadius: BorderRadius.circular(24),
       ),
       child: Text(

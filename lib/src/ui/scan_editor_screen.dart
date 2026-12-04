@@ -78,9 +78,10 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
     try {
       final needsDetection =
           widget.config.autoCrop || widget.config.showPerspectiveCrop;
-      final maxDim = (!widget.config.showPerspectiveCrop && !widget.config.autoCrop)
-          ? widget.config.maxOutputDimension
-          : 2600;
+      final maxDim =
+          (!widget.config.showPerspectiveCrop && !widget.config.autoCrop)
+              ? widget.config.maxOutputDimension
+              : 2600;
 
       final prepared = await DocumentImageProcessor.prepareCapture(
         widget.rawImageBytes,
@@ -527,7 +528,9 @@ class _ScanEditorScreenState extends State<ScanEditorScreen> {
                         : Icons.replay_rounded,
                   ),
                   label: Text(
-                    widget.config.showPerspectiveCrop ? 'Adjust Crop' : 'Retake',
+                    widget.config.showPerspectiveCrop
+                        ? 'Adjust Crop'
+                        : 'Retake',
                   ),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.white,

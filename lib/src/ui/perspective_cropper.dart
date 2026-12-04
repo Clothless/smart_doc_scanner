@@ -246,12 +246,12 @@ class _CropPolygonPainter extends CustomPainter {
       ..addPath(quadPath, Offset.zero);
     canvas.drawPath(
       outside,
-      Paint()..color = Colors.black.withOpacity(0.54),
+      Paint()..color = Colors.black.withAlpha(138),
     );
 
     // Subtle rule-of-thirds grid lines inside quad.
     final gridPaint = Paint()
-      ..color = Colors.white.withOpacity(0.22)
+      ..color = Colors.white.withAlpha(56)
       ..strokeWidth = 1.0;
     for (var step = 1; step <= 2; step++) {
       final t = step / 3.0;
@@ -280,7 +280,7 @@ class _CropPolygonPainter extends CustomPainter {
       canvas.drawCircle(
         pts[i],
         radius + 3.0,
-        Paint()..color = accentColor.withOpacity(isSelected ? 0.35 : 0.18),
+        Paint()..color = accentColor.withAlpha(isSelected ? 89 : 46),
       );
       canvas.drawCircle(
         pts[i],
@@ -327,7 +327,7 @@ class _MagnifierLoupe extends StatelessWidget {
         shape: BoxShape.circle,
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: Colors.black.withOpacity(0.55),
+            color: Colors.black.withAlpha(140),
             blurRadius: 12,
             offset: const Offset(0, 4),
           ),

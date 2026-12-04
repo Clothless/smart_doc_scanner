@@ -203,9 +203,8 @@ class DocumentImageProcessor {
           minSharpnessScore: 0.0,
         );
 
-        resolvedQuad = detection.quad ??
-            hintQuad ??
-            NormalizedQuad.defaultInset(0.07);
+        resolvedQuad =
+            detection.quad ?? hintQuad ?? NormalizedQuad.defaultInset(0.07);
         confidence = detection.confidence;
       } else {
         resolvedQuad = hintQuad ?? NormalizedQuad.fullFrame;

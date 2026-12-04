@@ -461,8 +461,10 @@ class ImageFilters {
         final x1 = math.min(w, x + radius + 1);
         final area = (x1 - x0) * boxH;
 
-        final sum =
-            intSum[r1 + x1] - intSum[r0 + x1] - intSum[r1 + x0] + intSum[r0 + x0];
+        final sum = intSum[r1 + x1] -
+            intSum[r0 + x1] -
+            intSum[r1 + x0] +
+            intSum[r0 + x0];
         final sqSum = intSqSum[r1 + x1] -
             intSqSum[r0 + x1] -
             intSqSum[r1 + x0] +

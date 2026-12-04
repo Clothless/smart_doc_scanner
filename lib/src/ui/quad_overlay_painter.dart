@@ -45,7 +45,7 @@ class QuadOverlayPainter extends CustomPainter {
       ..addPath(quadPath, Offset.zero);
     canvas.drawPath(
       outerScrim,
-      Paint()..color = Colors.black.withOpacity(0.36),
+      Paint()..color = Colors.black.withAlpha(92),
     );
 
     // Translucent interior tint intensifying as auto-capture approaches 100%.
@@ -53,7 +53,7 @@ class QuadOverlayPainter extends CustomPainter {
     canvas.drawPath(
       quadPath,
       Paint()
-        ..color = frameColor.withOpacity(fillOpacity)
+        ..color = frameColor.withAlpha((fillOpacity * 255).round())
         ..style = PaintingStyle.fill,
     );
 
@@ -61,7 +61,7 @@ class QuadOverlayPainter extends CustomPainter {
     canvas.drawPath(
       quadPath,
       Paint()
-        ..color = frameColor.withOpacity(0.45)
+        ..color = frameColor.withAlpha(115)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 7.0
         ..strokeJoin = StrokeJoin.round

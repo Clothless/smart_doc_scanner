@@ -340,9 +340,11 @@ void main() {
 
       // Verify TL = Red, TR = Green, BR = Blue, BL = Yellow.
       expect(warped.bytes[0], greaterThan(200)); // TL R
-      expect(warped.bytes[(warped.width - 1) * 4 + 1], greaterThan(200)); // TR G
       expect(
-        warped.bytes[((warped.height - 1) * warped.width + warped.width - 1) * 4 + 2],
+          warped.bytes[(warped.width - 1) * 4 + 1], greaterThan(200)); // TR G
+      expect(
+        warped.bytes[
+            ((warped.height - 1) * warped.width + warped.width - 1) * 4 + 2],
         greaterThan(200),
       ); // BR B
       expect(
@@ -389,7 +391,8 @@ void main() {
       expect(bw.bytes[shadowInkIdx], lessThan(30));
     });
 
-    test('Auto Enhance suppresses direct-light glare while preserving text contrast',
+    test(
+        'Auto Enhance suppresses direct-light glare while preserving text contrast',
         () {
       const w = 120;
       const h = 120;
@@ -420,7 +423,8 @@ void main() {
       expect(glareBg - glareText, greaterThan(28));
     });
 
-    test('Auto Enhance sharpens blurred edges without amplifying flat-region noise',
+    test(
+        'Auto Enhance sharpens blurred edges without amplifying flat-region noise',
         () {
       const w = 100;
       const h = 100;
@@ -459,8 +463,7 @@ void main() {
       final enhanced = ImageFilters.apply(src, ScanFilterType.enhanced);
 
       // Edge transition steepness (x=48 vs x=51 at y=26) must sharpen.
-      final origStep =
-          bytes[(26 * w + 48) * 4] - bytes[(26 * w + 51) * 4];
+      final origStep = bytes[(26 * w + 48) * 4] - bytes[(26 * w + 51) * 4];
       final enhStep =
           enhanced.bytes[(26 * w + 48) * 4] - enhanced.bytes[(26 * w + 51) * 4];
       expect(enhStep, greaterThan(origStep));
@@ -472,7 +475,8 @@ void main() {
       expect(flatDiff, lessThanOrEqualTo(6));
     });
 
-    test('Auto Enhance preserves colored stamps and portraits without blowing out',
+    test(
+        'Auto Enhance preserves colored stamps and portraits without blowing out',
         () {
       const w = 100;
       const h = 100;
@@ -502,7 +506,8 @@ void main() {
       expect(g, lessThan(220));
     });
 
-    test('Headless SmartDocScanner.scanBytes processes JPEG end-to-end', () async {
+    test('Headless SmartDocScanner.scanBytes processes JPEG end-to-end',
+        () async {
       final canvasImg = img.Image(width: 300, height: 400);
       img.fill(canvasImg, color: img.ColorRgb8(25, 30, 38));
       img.fillRect(
@@ -522,7 +527,8 @@ void main() {
         color: img.ColorRgb8(20, 25, 30),
       );
 
-      final jpegInput = Uint8List.fromList(img.encodeJpg(canvasImg, quality: 95));
+      final jpegInput =
+          Uint8List.fromList(img.encodeJpg(canvasImg, quality: 95));
       final scanned = await SmartDocScanner.scanBytes(
         jpegInput,
         documentType: DocumentType.document,
@@ -535,7 +541,8 @@ void main() {
       expect(scanned.appliedFilter, equals(ScanFilterType.magicColor));
     });
 
-    test('Headless SmartDocScanner.scanBytes with autoCrop: false preserves full frame',
+    test(
+        'Headless SmartDocScanner.scanBytes with autoCrop: false preserves full frame',
         () async {
       final canvasImg = img.Image(width: 240, height: 320);
       img.fill(canvasImg, color: img.ColorRgb8(25, 30, 38));
@@ -548,7 +555,8 @@ void main() {
         color: img.ColorRgb8(242, 244, 246),
       );
 
-      final jpegInput = Uint8List.fromList(img.encodeJpg(canvasImg, quality: 92));
+      final jpegInput =
+          Uint8List.fromList(img.encodeJpg(canvasImg, quality: 92));
       final scanned = await SmartDocScanner.scanBytes(
         jpegInput,
         autoCrop: false,
@@ -617,7 +625,8 @@ void main() {
         holdSteady: 'Keep still',
         capturing: 'Done!',
       );
-      expect(custom.textFor(ScanGuidanceHint.searching), equals('Align ID card'));
+      expect(
+          custom.textFor(ScanGuidanceHint.searching), equals('Align ID card'));
       expect(custom.textFor(ScanGuidanceHint.holdSteady), equals('Keep still'));
       expect(custom.textFor(ScanGuidanceHint.capturing), equals('Done!'));
       expect(
@@ -626,7 +635,8 @@ void main() {
       );
     });
 
-    test('QuadOverlayPainter paints nothing when quad is null and draws dots only when enabled',
+    test(
+        'QuadOverlayPainter paints nothing when quad is null and draws dots only when enabled',
         () async {
       Future<Uint8List> renderPainter(QuadOverlayPainter painter) async {
         final recorder = ui.PictureRecorder();
@@ -761,7 +771,8 @@ void main() {
       expect(poppedResult!.bytes, isNotEmpty);
     });
 
-    testWidgets('Preview-only mode skips cropper and respects allowFilterSelection',
+    testWidgets(
+        'Preview-only mode skips cropper and respects allowFilterSelection',
         (tester) async {
       final jpegBytes = buildTestDocumentJpeg();
 

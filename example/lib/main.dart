@@ -297,7 +297,8 @@ class _DemoHomePageState extends State<DemoHomePage> {
                     runSpacing: 10,
                     children: <Widget>[
                       FilledButton.icon(
-                        onPressed: () => _launchWithConfig(_buildCustomConfig()),
+                        onPressed: () =>
+                            _launchWithConfig(_buildCustomConfig()),
                         icon: const Icon(Icons.camera_alt_rounded),
                         label: const Text('Custom Scan'),
                       ),
@@ -366,7 +367,7 @@ class _DemoHomePageState extends State<DemoHomePage> {
                   '${doc.width}x${doc.height} ($kb KB)',
                   style: TextStyle(
                     fontSize: 12,
-                    color: Colors.white.withOpacity(0.65),
+                    color: Colors.white.withAlpha(166),
                     fontFeatures: const <ui.FontFeature>[
                       ui.FontFeature.tabularFigures(),
                     ],

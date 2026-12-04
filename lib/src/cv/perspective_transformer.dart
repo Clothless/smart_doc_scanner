@@ -40,7 +40,8 @@ class PerspectiveTransformer {
   }) {
     final srcW = source.width;
     final srcH = source.height;
-    final pts = quad.clamp().scaleToSize(Size(srcW.toDouble(), srcH.toDouble()));
+    final pts =
+        quad.clamp().scaleToSize(Size(srcW.toDouble(), srcH.toDouble()));
 
     final p0 = pts[0]; // topLeft
     final p1 = pts[1]; // topRight
@@ -65,7 +66,8 @@ class PerspectiveTransformer {
       // Respect whether the card/passport was scanned landscape or portrait.
       final effectiveTarget =
           (currentRatio >= 1.0) == (target >= 1.0) ? target : (1.0 / target);
-      final relativeDiff = (currentRatio - effectiveTarget).abs() / effectiveTarget;
+      final relativeDiff =
+          (currentRatio - effectiveTarget).abs() / effectiveTarget;
       // Snap when reasonably close (within 35%) so manual crops aren't distorted.
       if (relativeDiff <= 0.35) {
         naturalH = naturalW / effectiveTarget;

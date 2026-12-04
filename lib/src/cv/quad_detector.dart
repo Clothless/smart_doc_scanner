@@ -96,9 +96,11 @@ class QuadDetector {
         aspectScore = (1.0 - relDiff * 0.65).clamp(0.45, 1.0);
       }
 
-      final totalScore =
-          (edgeScore * 0.58 + geometryScore * 0.17 + areaScore * 0.15 + aspectScore * 0.10)
-              .clamp(0.0, 1.0);
+      final totalScore = (edgeScore * 0.58 +
+              geometryScore * 0.17 +
+              areaScore * 0.15 +
+              aspectScore * 0.10)
+          .clamp(0.0, 1.0);
 
       if (totalScore > bestScore) {
         bestScore = totalScore;
@@ -459,7 +461,8 @@ class QuadDetector {
             if (gNorm < 1e-3) continue;
 
             // Cosine alignment between gradient vector and edge normal.
-            final cosAlign = ((gxi * nx + gyi * ny).abs() / gNorm).clamp(0.0, 1.0);
+            final cosAlign =
+                ((gxi * nx + gyi * ny).abs() / gNorm).clamp(0.0, 1.0);
             if (cosAlign > 0.65) {
               final strength = math.min(1.0, mag / 64.0) * cosAlign;
               if (strength > bestAlignment) {
@@ -527,7 +530,8 @@ class QuadDetector {
   }
 
   /// Simplifies a closed convex polygon using Ramer-Douglas-Peucker.
-  static List<Offset> _simplifyClosedPolygon(List<Offset> poly, double epsilon) {
+  static List<Offset> _simplifyClosedPolygon(
+      List<Offset> poly, double epsilon) {
     if (poly.length <= 4) return List<Offset>.from(poly);
 
     // Split closed ring at two maximally distant vertices for optimal seam invariance.

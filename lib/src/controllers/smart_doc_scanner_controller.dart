@@ -253,10 +253,7 @@ class SmartDocScannerController extends ChangeNotifier {
   /// Captures a full-resolution photo and returns a [RawPhotoCapture].
   Future<RawPhotoCapture?> capturePhoto() async {
     final controller = _cameraController;
-    if (_disposed ||
-        controller == null ||
-        !_isInitialized ||
-        _isCapturing) {
+    if (_disposed || controller == null || !_isInitialized || _isCapturing) {
       return null;
     }
 
@@ -295,6 +292,7 @@ class SmartDocScannerController extends ChangeNotifier {
     final plane = image.planes.first;
     final isBgra = image.format.group == ImageFormatGroup.bgra8888;
     final sensorOrientation = _cameraDescription?.sensorOrientation ?? 90;
+    final rotationDegrees = image.width < image.height ? 0 : sensorOrientation;
 
     // Copy plane bytes immediately so the native camera buffer can be recycled.
     final rawFrame = RawCameraFrame(
@@ -304,7 +302,7 @@ class SmartDocScannerController extends ChangeNotifier {
       bytesPerRow: plane.bytesPerRow,
       bytesPerPixel: plane.bytesPerPixel ?? (isBgra ? 4 : 1),
       isBgra: isBgra,
-      rotationDegrees: sensorOrientation,
+      rotationDegrees: rotationDegrees,
     );
 
     unawaited(_processFrameAsync(rawFrame));
