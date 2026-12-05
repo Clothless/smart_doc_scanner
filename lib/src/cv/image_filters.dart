@@ -60,10 +60,21 @@ class ImageFilters {
     final corrLuma = Uint8List(n);
     final invW = w > 1 ? (cols - 1) / (w - 1) : 0.0;
     final invH = h > 1 ? (rows - 1) / (h - 1) : 0.0;
+    final (tileX0, tileX1, tileFx) = _precomputeTileX(w, cols, invW);
+    final glareLo = medianPaperLuma * 1.08;
+    final glareHi = medianPaperLuma * 1.24;
+    final wbR = wb.$1;
+    final wbG = wb.$2;
+    final wbB = wb.$3;
 
     for (var y = 0; y < h; y++) {
       final gy = y * invH;
-      final y0 = gy.toInt().clamp(0, rows - 1);
+      var y0 = gy.toInt();
+      if (y0 < 0) {
+        y0 = 0;
+      } else if (y0 >= rows) {
+        y0 = rows - 1;
+      }
       final y1 = y0 + 1 < rows ? y0 + 1 : y0;
       final fy = gy - y0;
       final oneMinusFy = 1.0 - fy;
@@ -72,10 +83,9 @@ class ImageFilters {
       final rowStart = y * w;
 
       for (var x = 0; x < w; x++) {
-        final gx = x * invW;
-        final x0 = gx.toInt().clamp(0, cols - 1);
-        final x1 = x0 + 1 < cols ? x0 + 1 : x0;
-        final fx = gx - x0;
+        final x0 = tileX0[x];
+        final x1 = tileX1[x];
+        final fx = tileFx[x];
         final oneMinusFx = 1.0 - fx;
 
         final w00 = oneMinusFx * oneMinusFy;
@@ -99,16 +109,20 @@ class ImageFilters {
         final minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
         final pxChroma = (maxC - minC).toDouble();
 
-        final wr = r * wb.$1;
-        final wg = g * wb.$2;
-        final wbBlue = b * wb.$3;
+        final wr = r * wbR;
+        final wg = g * wbG;
+        final wbBlue = b * wbB;
         final wy = 0.299 * wr + 0.587 * wg + 0.114 * wbBlue;
 
         // Smooth continuous glare weight (0 = normal, 1 = specular hotspot).
-        final glareW = _smoothstep(
-                medianPaperLuma * 1.08, medianPaperLuma * 1.24, localBg) *
-            _smoothstep(195.0, 222.0, pxLuma) *
-            (1.0 - _smoothstep(28.0, 52.0, pxChroma));
+        final double glareW;
+        if (localBg > glareLo && pxLuma > 195.0 && pxChroma < 52.0) {
+          glareW = _smoothstep(glareLo, glareHi, localBg) *
+              _smoothstep(195.0, 222.0, pxLuma) *
+              (1.0 - _smoothstep(28.0, 52.0, pxChroma));
+        } else {
+          glareW = 0.0;
+        }
         final targetWhite = 244.0 - 10.0 * glareW;
 
         final rawGain = targetWhite / (localBg > 75.0 ? localBg : 75.0);
@@ -131,8 +145,12 @@ class ImageFilters {
           final outYBefore = 0.299 * outR + 0.587 * outG + 0.114 * outB;
           if (outYBefore > 1.0) {
             final glareDelta = (wy - localBg) * 0.45 * glareW;
-            final scale =
-                ((outYBefore + glareDelta) / outYBefore).clamp(0.4, 1.15);
+            var scale = (outYBefore + glareDelta) / outYBefore;
+            if (scale < 0.4) {
+              scale = 0.4;
+            } else if (scale > 1.15) {
+              scale = 1.15;
+            }
             outR *= scale;
             outG *= scale;
             outB *= scale;
@@ -149,8 +167,13 @@ class ImageFilters {
         final outChroma = maxOut - minOut;
 
         // Continuous gentle paper polish (neutralizes residual flat grain).
-        final paperW = _smoothstep(218.0, 246.0, outY) *
-            (1.0 - _smoothstep(14.0, 30.0, outChroma));
+        final double paperW;
+        if (outY > 218.0 && outChroma < 30.0) {
+          paperW = _smoothstep(218.0, 246.0, outY) *
+              (1.0 - _smoothstep(14.0, 30.0, outChroma));
+        } else {
+          paperW = 0.0;
+        }
         if (paperW > 0.005 && outY > 1.0) {
           final blendY = outY + (targetWhite - outY) * (0.45 * paperW);
           final yScale = blendY / outY;
@@ -158,7 +181,7 @@ class ImageFilters {
           outR = (outY + (outR - outY) * desat) * yScale;
           outG = (outY + (outG - outY) * desat) * yScale;
           outB = (outY + (outB - outY) * desat) * yScale;
-        } else {
+        } else if (outY < 165.0 && outChroma < 36.0) {
           // Gentle neutral ink deepening (preserves colored stamps & portraits).
           final inkW = (1.0 - _smoothstep(70.0, 165.0, outY)) *
               (1.0 - _smoothstep(18.0, 36.0, outChroma));
@@ -182,27 +205,34 @@ class ImageFilters {
     }
 
     // Gentle noise-gated luminance unsharp mask to crisp up text without grain.
-    final deltas = _computeNoiseGatedSharpenDeltas(
-      corrLuma,
-      w,
-      h,
-      noiseThresh: 5.5,
-      amount: 0.48,
-      maxDelta: 18.0,
-    );
+    final blurred = EdgeDetector.gaussianBlur5x5(corrLuma, w, h);
 
     final out = Uint8List(n * 4);
     for (var i = 0; i < n; i++) {
       final cIdx = i * 3;
       final p = i * 4;
-      final delta = deltas[i];
-      final sr = (corrRgb[cIdx] + delta).round();
-      final sg = (corrRgb[cIdx + 1] + delta).round();
-      final sb = (corrRgb[cIdx + 2] + delta).round();
-      out[p] = sr < 0 ? 0 : (sr > 255 ? 255 : sr);
-      out[p + 1] = sg < 0 ? 0 : (sg > 255 ? 255 : sg);
-      out[p + 2] = sb < 0 ? 0 : (sb > 255 ? 255 : sb);
-      out[p + 3] = 255;
+      final diff = corrLuma[i] - blurred[i];
+      if (diff <= 5 && diff >= -5) {
+        out[p] = corrRgb[cIdx];
+        out[p + 1] = corrRgb[cIdx + 1];
+        out[p + 2] = corrRgb[cIdx + 2];
+        out[p + 3] = 255;
+      } else {
+        final effective = diff > 0 ? diff - 5.5 : diff + 5.5;
+        var delta = (effective * 0.48).round();
+        if (delta > 18) {
+          delta = 18;
+        } else if (delta < -18) {
+          delta = -18;
+        }
+        final sr = corrRgb[cIdx] + delta;
+        final sg = corrRgb[cIdx + 1] + delta;
+        final sb = corrRgb[cIdx + 2] + delta;
+        out[p] = sr < 0 ? 0 : (sr > 255 ? 255 : sr);
+        out[p + 1] = sg < 0 ? 0 : (sg > 255 ? 255 : sg);
+        out[p + 2] = sb < 0 ? 0 : (sb > 255 ? 255 : sb);
+        out[p + 3] = 255;
+      }
     }
 
     return RgbaBuffer(bytes: out, width: w, height: h);
@@ -228,13 +258,19 @@ class ImageFilters {
     final tileLuma = surface.tileLuma;
     final invW = w > 1 ? (cols - 1) / (w - 1) : 0.0;
     final invH = h > 1 ? (rows - 1) / (h - 1) : 0.0;
+    final (tileX0, tileX1, tileFx) = _precomputeTileX(w, cols, invW);
 
     final leveled = Uint8List(n);
     final hist = Int32List(256);
 
     for (var y = 0; y < h; y++) {
       final gy = y * invH;
-      final y0 = gy.toInt().clamp(0, rows - 1);
+      var y0 = gy.toInt();
+      if (y0 < 0) {
+        y0 = 0;
+      } else if (y0 >= rows) {
+        y0 = rows - 1;
+      }
       final y1 = y0 + 1 < rows ? y0 + 1 : y0;
       final fy = gy - y0;
       final oneMinusFy = 1.0 - fy;
@@ -243,10 +279,9 @@ class ImageFilters {
       final rowStart = y * w;
 
       for (var x = 0; x < w; x++) {
-        final gx = x * invW;
-        final x0 = gx.toInt().clamp(0, cols - 1);
-        final x1 = x0 + 1 < cols ? x0 + 1 : x0;
-        final fx = gx - x0;
+        final x0 = tileX0[x];
+        final x1 = tileX1[x];
+        final fx = tileFx[x];
         final oneMinusFx = 1.0 - fx;
 
         final w00 = oneMinusFx * oneMinusFy;
@@ -302,19 +337,26 @@ class ImageFilters {
       stretched[i] = lut[leveled[i]];
     }
 
-    final deltas = _computeNoiseGatedSharpenDeltas(
-      stretched,
-      w,
-      h,
-      noiseThresh: 5.0,
-      amount: 0.45,
-      maxDelta: 18.0,
-    );
+    final blurred = EdgeDetector.gaussianBlur5x5(stretched, w, h);
 
     final out = Uint8List(n * 4);
     for (var i = 0; i < n; i++) {
-      final gv = (stretched[i] + deltas[i]).round();
-      final g = gv < 0 ? 0 : (gv > 255 ? 255 : gv);
+      final sVal = stretched[i];
+      final diff = sVal - blurred[i];
+      final int g;
+      if (diff <= 5 && diff >= -5) {
+        g = sVal;
+      } else {
+        final effective = diff > 0 ? diff - 5.0 : diff + 5.0;
+        var delta = (effective * 0.45).round();
+        if (delta > 18) {
+          delta = 18;
+        } else if (delta < -18) {
+          delta = -18;
+        }
+        final gv = sVal + delta;
+        g = gv < 0 ? 0 : (gv > 255 ? 255 : gv);
+      }
       final p = i * 4;
       out[p] = g;
       out[p + 1] = g;
@@ -345,13 +387,22 @@ class ImageFilters {
     final tileLuma = surface.tileLuma;
     final invW = w > 1 ? (cols - 1) / (w - 1) : 0.0;
     final invH = h > 1 ? (rows - 1) / (h - 1) : 0.0;
+    final (tileX0, tileX1, tileFx) = _precomputeTileX(w, cols, invW);
+    final wbR = wb.$1;
+    final wbG = wb.$2;
+    final wbB = wb.$3;
 
     final corrRgb = Uint8List(n * 3);
     final corrLuma = Uint8List(n);
 
     for (var y = 0; y < h; y++) {
       final gy = y * invH;
-      final y0 = gy.toInt().clamp(0, rows - 1);
+      var y0 = gy.toInt();
+      if (y0 < 0) {
+        y0 = 0;
+      } else if (y0 >= rows) {
+        y0 = rows - 1;
+      }
       final y1 = y0 + 1 < rows ? y0 + 1 : y0;
       final fy = gy - y0;
       final oneMinusFy = 1.0 - fy;
@@ -360,10 +411,9 @@ class ImageFilters {
       final rowStart = y * w;
 
       for (var x = 0; x < w; x++) {
-        final gx = x * invW;
-        final x0 = gx.toInt().clamp(0, cols - 1);
-        final x1 = x0 + 1 < cols ? x0 + 1 : x0;
-        final fx = gx - x0;
+        final x0 = tileX0[x];
+        final x1 = tileX1[x];
+        final fx = tileFx[x];
         final oneMinusFx = 1.0 - fx;
 
         final w00 = oneMinusFx * oneMinusFy;
@@ -378,9 +428,9 @@ class ImageFilters {
 
         final i = rowStart + x;
         final p = i * 4;
-        final wr = src[p] * wb.$1;
-        final wg = src[p + 1] * wb.$2;
-        final wbBlue = src[p + 2] * wb.$3;
+        final wr = src[p] * wbR;
+        final wg = src[p + 1] * wbG;
+        final wbBlue = src[p + 2] * wbB;
 
         final rawGain = 253.0 / (bgLuma > 72.0 ? bgLuma : 72.0);
         final gain = rawGain < 2.25 ? rawGain : 2.25;
@@ -394,8 +444,13 @@ class ImageFilters {
         final minC = nr < ng ? (nr < nb ? nr : nb) : (ng < nb ? ng : nb);
         final chroma = maxC - minC;
 
-        final paperW = _smoothstep(216.0, 248.0, gray) *
-            (1.0 - _smoothstep(18.0, 34.0, chroma));
+        final double paperW;
+        if (gray > 216.0 && chroma < 34.0) {
+          paperW = _smoothstep(216.0, 248.0, gray) *
+              (1.0 - _smoothstep(18.0, 34.0, chroma));
+        } else {
+          paperW = 0.0;
+        }
         int cr;
         int cg;
         int cb;
@@ -425,36 +480,68 @@ class ImageFilters {
       }
     }
 
-    final deltas = _computeNoiseGatedSharpenDeltas(
-      corrLuma,
-      w,
-      h,
-      noiseThresh: 5.5,
-      amount: 0.45,
-      maxDelta: 18.0,
-    );
+    final blurred = EdgeDetector.gaussianBlur5x5(corrLuma, w, h);
 
     final out = Uint8List(n * 4);
     for (var i = 0; i < n; i++) {
       final cIdx = i * 3;
       final p = i * 4;
-      final delta = deltas[i];
-      final sr = (corrRgb[cIdx] + delta).round();
-      final sg = (corrRgb[cIdx + 1] + delta).round();
-      final sb = (corrRgb[cIdx + 2] + delta).round();
-      out[p] = sr < 0 ? 0 : (sr > 255 ? 255 : sr);
-      out[p + 1] = sg < 0 ? 0 : (sg > 255 ? 255 : sg);
-      out[p + 2] = sb < 0 ? 0 : (sb > 255 ? 255 : sb);
-      out[p + 3] = 255;
+      final diff = corrLuma[i] - blurred[i];
+      if (diff <= 5 && diff >= -5) {
+        out[p] = corrRgb[cIdx];
+        out[p + 1] = corrRgb[cIdx + 1];
+        out[p + 2] = corrRgb[cIdx + 2];
+        out[p + 3] = 255;
+      } else {
+        final effective = diff > 0 ? diff - 5.5 : diff + 5.5;
+        var delta = (effective * 0.45).round();
+        if (delta > 18) {
+          delta = 18;
+        } else if (delta < -18) {
+          delta = -18;
+        }
+        final sr = corrRgb[cIdx] + delta;
+        final sg = corrRgb[cIdx + 1] + delta;
+        final sb = corrRgb[cIdx + 2] + delta;
+        out[p] = sr < 0 ? 0 : (sr > 255 ? 255 : sr);
+        out[p + 1] = sg < 0 ? 0 : (sg > 255 ? 255 : sg);
+        out[p + 2] = sb < 0 ? 0 : (sb > 255 ? 255 : sb);
+        out[p + 3] = 255;
+      }
     }
 
     return RgbaBuffer(bytes: out, width: w, height: h);
   }
 
+  static (Int32List, Int32List, Float32List) _precomputeTileX(
+    int w,
+    int cols,
+    double invW,
+  ) {
+    final x0Arr = Int32List(w);
+    final x1Arr = Int32List(w);
+    final fxArr = Float32List(w);
+    for (var x = 0; x < w; x++) {
+      final gx = x * invW;
+      var x0 = gx.toInt();
+      if (x0 < 0) {
+        x0 = 0;
+      } else if (x0 >= cols) {
+        x0 = cols - 1;
+      }
+      x0Arr[x] = x0;
+      x1Arr[x] = x0 + 1 < cols ? x0 + 1 : x0;
+      fxArr[x] = gx - x0;
+    }
+    return (x0Arr, x1Arr, fxArr);
+  }
+
   static double _smoothstep(double edge0, double edge1, double x) {
+    if (x <= edge0) return 0.0;
+    if (x >= edge1) return 1.0;
     final span = edge1 - edge0;
-    if (span <= 1e-6) return x >= edge1 ? 1.0 : 0.0;
-    final t = ((x - edge0) / span).clamp(0.0, 1.0);
+    if (span <= 1e-6) return 1.0;
+    final t = (x - edge0) / span;
     return t * t * (3.0 - 2.0 * t);
   }
 
@@ -705,26 +792,6 @@ class ImageFilters {
     // Linear stretch mapping [12..244] -> [0..255].
     final scaled = (v - 12.0) * (255.0 / 232.0);
     return scaled < 0.0 ? 0.0 : (scaled > 255.0 ? 255.0 : scaled);
-  }
-
-  static Float32List _computeNoiseGatedSharpenDeltas(
-    Uint8List luma,
-    int w,
-    int h, {
-    required double noiseThresh,
-    required double amount,
-    required double maxDelta,
-  }) {
-    final n = w * h;
-    final blurred = EdgeDetector.gaussianBlur5x5(luma, w, h);
-    final deltas = Float32List(n);
-    for (var i = 0; i < n; i++) {
-      final diff = luma[i] - blurred[i];
-      if (diff.abs() <= noiseThresh) continue;
-      final effective = diff > 0 ? diff - noiseThresh : diff + noiseThresh;
-      deltas[i] = (effective * amount).clamp(-maxDelta, maxDelta);
-    }
-    return deltas;
   }
 
   /// Sauvola local adaptive thresholding via dual Integral Images ($\sum I$ and

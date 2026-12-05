@@ -2,7 +2,7 @@ name: smart_doc_scanner
 description: >-
   Pure-Dart automatic document, ID card, and passport scanner for Flutter with
   real-time edge detection, auto-shutter, 4-point perspective crop, and filters.
-version: 0.1.1
+version: 0.1.2
 homepage: https://github.com/Clothless/smart_doc_scanner
 repository: https://github.com/Clothless/smart_doc_scanner
 issue_tracker: https://github.com/Clothless/smart_doc_scanner/issues

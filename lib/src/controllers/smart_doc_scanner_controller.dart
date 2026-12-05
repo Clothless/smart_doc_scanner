@@ -82,6 +82,9 @@ class SmartDocScannerController extends ChangeNotifier {
   /// Underlying `camera` controller once initialized.
   CameraController? get cameraController => _cameraController;
 
+  /// Long-lived background isolate shared with post-capture processing.
+  LiveScannerIsolate get workerIsolate => _isolate;
+
   /// Whether the camera preview is ready to render.
   bool get isInitialized => _isInitialized;
 
@@ -271,8 +274,11 @@ class SmartDocScannerController extends ChangeNotifier {
       await stopLiveAnalysis();
       final xFile = await controller.takePicture();
       final bytesFuture = xFile.readAsBytes();
-      await pausePreview();
+      if (config.requiresEditorScreen) {
+        await pausePreview();
+      }
       final bytes = await bytesFuture;
+
       return RawPhotoCapture(
         bytes: bytes,
         filePath: xFile.path,
@@ -281,7 +287,9 @@ class SmartDocScannerController extends ChangeNotifier {
         previewAspectRatio: _lastPreviewAspectRatio,
       );
     } catch (e) {
-      await resumePreview();
+      if (config.requiresEditorScreen) {
+        await resumePreview();
+      }
       _errorMessage = 'Capture failed: $e';
       return null;
     } finally {
@@ -352,12 +360,27 @@ class SmartDocScannerController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    final wasStreaming = _isStreaming;
+    _isStreaming = false;
     unawaited(_isolate.dispose());
     final controller = _cameraController;
     _cameraController = null;
     if (controller != null) {
-      unawaited(controller.dispose());
+      unawaited(
+          _disposeCameraController(controller, wasStreaming: wasStreaming));
     }
     super.dispose();
+  }
+
+  Future<void> _disposeCameraController(
+    CameraController controller, {
+    required bool wasStreaming,
+  }) async {
+    if (wasStreaming && controller.value.isStreamingImages) {
+      try {
+        await controller.stopImageStream();
+      } catch (_) {}
+    }
+    await controller.dispose();
   }
 }

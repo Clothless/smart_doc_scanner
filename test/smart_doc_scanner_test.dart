@@ -943,6 +943,84 @@ void main() {
       expect((pts[3] - const Offset(54, 420)).distance, lessThan(8.0));
     });
 
+    RgbaBuffer buildWoodenDeskTextPaperRgba() {
+      const w = 360;
+      const h = 480;
+      final bytes = Uint8List(w * h * 4);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final inPaper = x >= 54 && x <= 306 && y >= 60 && y <= 420;
+          final idx = (y * w + x) * 4;
+          if (!inPaper) {
+            bytes[idx] = 205;
+            bytes[idx + 1] = 175;
+            bytes[idx + 2] = 135;
+          } else {
+            final isText = (y % 14 >= 5 && y % 14 <= 8) &&
+                x >= 76 &&
+                x <= 284 &&
+                y >= 88 &&
+                y <= 392;
+            bytes[idx] = isText ? 32 : 232;
+            bytes[idx + 1] = isText ? 34 : 234;
+            bytes[idx + 2] = isText ? 38 : 238;
+          }
+          bytes[idx + 3] = 255;
+        }
+      }
+      return RgbaBuffer(bytes: bytes, width: w, height: h);
+    }
+
+    test(
+        'QuadDetector.detectFromRgba fast-path refines slightly shifted hintQuad tightly',
+        () {
+      final rgba = buildWoodenDeskTextPaperRgba();
+      const shiftedHint = NormalizedQuad(
+        topLeft: Offset(0.17, 0.145),
+        topRight: Offset(0.83, 0.105),
+        bottomRight: Offset(0.87, 0.855),
+        bottomLeft: Offset(0.13, 0.895),
+      );
+
+      final result = QuadDetector.detectFromRgba(
+        rgba,
+        documentType: DocumentType.document,
+        hintQuad: shiftedHint,
+      );
+
+      expect(result.hasQuad, isTrue);
+      final pts = result.quad!.scaleToSize(const Size(360, 480));
+      expect((pts[0] - const Offset(54, 60)).distance, lessThan(8.0));
+      expect((pts[1] - const Offset(306, 60)).distance, lessThan(8.0));
+      expect((pts[2] - const Offset(306, 420)).distance, lessThan(8.0));
+      expect((pts[3] - const Offset(54, 420)).distance, lessThan(8.0));
+    });
+
+    test(
+        'QuadDetector.detectFromRgba falls back to full detection when hintQuad is misaligned',
+        () {
+      final rgba = buildWoodenDeskTextPaperRgba();
+      const wrongHint = NormalizedQuad(
+        topLeft: Offset(0.02, 0.02),
+        topRight: Offset(0.12, 0.02),
+        bottomRight: Offset(0.12, 0.10),
+        bottomLeft: Offset(0.02, 0.10),
+      );
+
+      final result = QuadDetector.detectFromRgba(
+        rgba,
+        documentType: DocumentType.document,
+        hintQuad: wrongHint,
+      );
+
+      expect(result.hasQuad, isTrue);
+      final pts = result.quad!.scaleToSize(const Size(360, 480));
+      expect((pts[0] - const Offset(54, 60)).distance, lessThan(8.0));
+      expect((pts[1] - const Offset(306, 60)).distance, lessThan(8.0));
+      expect((pts[2] - const Offset(306, 420)).distance, lessThan(8.0));
+      expect((pts[3] - const Offset(54, 420)).distance, lessThan(8.0));
+    });
+
     test(
         'PerspectiveTransformer.trimBackgroundBorders removes desk slivers without clipping ID header banners',
         () {

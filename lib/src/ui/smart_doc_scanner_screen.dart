@@ -86,6 +86,7 @@ class _SmartDocScannerScreenState extends State<SmartDocScannerScreen>
           maxOutputDimension: widget.config.maxOutputDimension,
           jpegQuality: widget.config.jpegQuality,
           sourceFilePath: capture.filePath,
+          workerIsolate: _controller.workerIsolate,
         );
         if (!mounted) return;
         Navigator.of(context).pop(scanned);

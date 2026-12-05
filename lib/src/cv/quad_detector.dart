@@ -104,6 +104,28 @@ class QuadDetector {
   }) {
     final stopwatch = Stopwatch()..start();
 
+    if (hintQuad != null && hintQuad.isStructurallyValid()) {
+      final fast = _refineQuadInternal(
+        rgba,
+        hintQuad,
+        documentType: documentType,
+        searchFraction: 0.045,
+      );
+      if (fast.succeeded &&
+          fast.matchedSides == 4 &&
+          fast.quad.area >= documentType.minAreaFraction) {
+        stopwatch.stop();
+        return FrameDetectionResult(
+          quad: fast.quad,
+          confidence: 0.90,
+          sharpnessScore: minSharpnessScore,
+          meanBrightness: 128.0,
+          hint: ScanGuidanceHint.holdSteady,
+          processingTimeMs: stopwatch.elapsedMilliseconds,
+        );
+      }
+    }
+
     // Downsample upright RGBA to maxDimension=360 for both luma & packed RGB.
     const maxDim = 360;
     final srcW = rgba.width;
@@ -247,36 +269,60 @@ class QuadDetector {
 
   /// Refines [initialQuad] onto the exact physical document border using 1D
   /// normal-profile directional color gradients and outlier-resistant IRLS line
-  /// fitting on a higher-resolution (`maxDimension: 640`) RGB buffer.
+  /// fitting on a virtual higher-resolution (`maxDimension: 640`) coordinate
+  /// space sampled directly from [rgba].
   static NormalizedQuad refineQuad(
     RgbaBuffer rgba,
     NormalizedQuad initialQuad, {
     DocumentType documentType = DocumentType.auto,
   }) {
-    if (!initialQuad.isConvex) return initialQuad;
+    return _refineQuadInternal(
+      rgba,
+      initialQuad,
+      documentType: documentType,
+      searchFraction: 0.022,
+    ).quad;
+  }
+
+  static ({NormalizedQuad quad, int matchedSides, bool succeeded})
+      _refineQuadInternal(
+    RgbaBuffer rgba,
+    NormalizedQuad initialQuad, {
+    DocumentType documentType = DocumentType.auto,
+    double searchFraction = 0.022,
+  }) {
+    if (!initialQuad.isConvex) {
+      return (quad: initialQuad, matchedSides: 0, succeeded: false);
+    }
 
     const maxDim = 640;
     final srcW = rgba.width;
     final srcH = rgba.height;
+    if (srcW < 16 || srcH < 16) {
+      return (quad: initialQuad, matchedSides: 0, succeeded: false);
+    }
     final maxSide = math.max(srcW, srcH);
     final scale = maxSide > maxDim ? maxDim / maxSide : 1.0;
     final rw = math.max(32, (srcW * scale).round());
     final rh = math.max(32, (srcH * scale).round());
-
-    final rgb = Uint8List(rw * rh * 3);
+    final scaleX = srcW / rw;
+    final scaleY = srcH / rh;
     final srcBytes = rgba.bytes;
-    for (var dy = 0; dy < rh; dy++) {
-      final sy = ((dy + 0.5) * srcH / rh).floor().clamp(0, srcH - 1);
-      final srcRow = sy * srcW * 4;
-      final dstRow = dy * rw * 3;
-      for (var dx = 0; dx < rw; dx++) {
-        final sx = ((dx + 0.5) * srcW / rw).floor().clamp(0, srcW - 1);
-        final sIdx = srcRow + sx * 4;
-        final dIdx = dstRow + dx * 3;
-        rgb[dIdx] = srcBytes[sIdx];
-        rgb[dIdx + 1] = srcBytes[sIdx + 1];
-        rgb[dIdx + 2] = srcBytes[sIdx + 2];
+
+    int sampleOffset(double vx, double vy) {
+      var sx = ((vx + 0.5) * scaleX).toInt();
+      if (sx < 0) {
+        sx = 0;
+      } else if (sx >= srcW) {
+        sx = srcW - 1;
       }
+      var sy = ((vy + 0.5) * scaleY).toInt();
+      if (sy < 0) {
+        sy = 0;
+      } else if (sy >= srcH) {
+        sy = srcH - 1;
+      }
+      return (sy * srcW + sx) * 4;
     }
 
     final clampedInit = initialQuad.clamp();
@@ -293,12 +339,10 @@ class QuadDetector {
         final top = Offset.lerp(pts[0], pts[1], u)!;
         final bot = Offset.lerp(pts[3], pts[2], u)!;
         final p = Offset.lerp(top, bot, v)!;
-        final px = p.dx.round().clamp(0, rw - 1);
-        final py = p.dy.round().clamp(0, rh - 1);
-        final idx = (py * rw + px) * 3;
-        sampleR.add(rgb[idx]);
-        sampleG.add(rgb[idx + 1]);
-        sampleB.add(rgb[idx + 2]);
+        final idx = sampleOffset(p.dx, p.dy);
+        sampleR.add(srcBytes[idx]);
+        sampleG.add(srcBytes[idx + 1]);
+        sampleB.add(srcBytes[idx + 2]);
       }
     }
     sampleR.sort();
@@ -314,18 +358,26 @@ class QuadDetector {
     final cy = (pts[0].dy + pts[1].dy + pts[2].dy + pts[3].dy) * 0.25;
 
     final minDim = math.min(rw, rh);
-    final range = (minDim * 0.022).round().clamp(4, 14);
+    final maxRange = searchFraction > 0.03 ? 28 : 14;
+    final range = (minDim * searchFraction).round().clamp(4, maxRange);
 
     const numSamples = 36;
     final refinedStarts = <Offset>[];
     final refinedEnds = <Offset>[];
+    var matchedSides = 0;
 
     for (var side = 0; side < 4; side++) {
       final a = pts[side];
       final b = pts[(side + 1) % 4];
       final edge = b - a;
       final len = edge.distance;
-      if (len < 12.0) return initialQuad;
+      if (len < 12.0) {
+        return (
+          quad: initialQuad,
+          matchedSides: matchedSides,
+          succeeded: false
+        );
+      }
 
       // Unit normal pointing inward toward quad centroid.
       var nx = -edge.dy / len;
@@ -352,10 +404,10 @@ class QuadDetector {
         // Walk strictly outside-to-inside and lock onto the outermost
         // paper-to-background transition so interior dark text never steals it.
         for (var d = -range; d <= range; d++) {
-          final inX = (px + (d + 2) * nx).round();
-          final inY = (py + (d + 2) * ny).round();
-          final outX = (px + (d - 2) * nx).round();
-          final outY = (py + (d - 2) * ny).round();
+          final inX = px + (d + 2) * nx;
+          final inY = py + (d + 2) * ny;
+          final outX = px + (d - 2) * nx;
+          final outY = py + (d - 2) * ny;
 
           if (inX < 0 ||
               inX >= rw ||
@@ -368,15 +420,15 @@ class QuadDetector {
             continue;
           }
 
-          final inIdx = (inY * rw + inX) * 3;
-          final outIdx = (outY * rw + outX) * 3;
+          final inIdx = sampleOffset(inX, inY);
+          final outIdx = sampleOffset(outX, outY);
 
-          final ir = rgb[inIdx];
-          final ig = rgb[inIdx + 1];
-          final ib = rgb[inIdx + 2];
-          final or = rgb[outIdx];
-          final og = rgb[outIdx + 1];
-          final ob = rgb[outIdx + 2];
+          final ir = srcBytes[inIdx];
+          final ig = srcBytes[inIdx + 1];
+          final ib = srcBytes[inIdx + 2];
+          final or = srcBytes[outIdx];
+          final og = srcBytes[outIdx + 1];
+          final ob = srcBytes[outIdx + 2];
 
           final step =
               ((ir - or).abs() + (ig - og).abs() + (ib - ob).abs()) / 3.0;
@@ -409,6 +461,7 @@ class QuadDetector {
       }
 
       if (sampleTs.length >= 12) {
+        matchedSides++;
         final fit = _fitRobustLineOffset(sampleTs, sampleDs);
         final d0 = fit.$1;
         final d1 = fit.$2;
@@ -437,7 +490,11 @@ class QuadDetector {
           inter.dx > rw * 1.04 ||
           inter.dy < -rh * 0.04 ||
           inter.dy > rh * 1.04) {
-        return initialQuad;
+        return (
+          quad: initialQuad,
+          matchedSides: matchedSides,
+          succeeded: false
+        );
       }
       cornersPx.add(inter);
     }
@@ -458,14 +515,17 @@ class QuadDetector {
       minAngleDeg: 40.0,
       maxAngleDeg: 145.0,
     )) {
-      return initialQuad;
+      return (quad: initialQuad, matchedSides: matchedSides, succeeded: false);
     }
 
     final initArea = clampedInit.area;
     final refArea = refinedQuad.area;
+    final minAreaRatio = searchFraction > 0.03 ? 0.80 : 0.84;
+    final maxAreaRatio = searchFraction > 0.03 ? 1.18 : 1.12;
     if (initArea > 0.0 &&
-        (refArea < initArea * 0.84 || refArea > initArea * 1.12)) {
-      return initialQuad;
+        (refArea < initArea * minAreaRatio ||
+            refArea > initArea * maxAreaRatio)) {
+      return (quad: initialQuad, matchedSides: matchedSides, succeeded: false);
     }
 
     // Subtle inward anti-fringe inset (0.2% - 0.35%) so the 1-2px anti-aliased
@@ -494,11 +554,15 @@ class QuadDetector {
       return Offset.lerp(c, normCenter, insetFrac)!;
     }
 
-    return NormalizedQuad(
-      topLeft: insetCorner(refinedQuad.topLeft),
-      topRight: insetCorner(refinedQuad.topRight),
-      bottomRight: insetCorner(refinedQuad.bottomRight),
-      bottomLeft: insetCorner(refinedQuad.bottomLeft),
+    return (
+      quad: NormalizedQuad(
+        topLeft: insetCorner(refinedQuad.topLeft),
+        topRight: insetCorner(refinedQuad.topRight),
+        bottomRight: insetCorner(refinedQuad.bottomRight),
+        bottomLeft: insetCorner(refinedQuad.bottomLeft),
+      ),
+      matchedSides: matchedSides,
+      succeeded: true,
     );
   }
 

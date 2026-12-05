@@ -469,33 +469,78 @@ class EdgeDetector {
     final tmp = Uint8List(w * h);
     final dst = Uint8List(w * h);
 
-    for (var y = 0; y < h; y++) {
-      final row = y * w;
-      for (var x = 0; x < w; x++) {
-        final xm2 = math.max(0, x - 2);
-        final xm1 = math.max(0, x - 1);
-        final xp1 = math.min(w - 1, x + 1);
-        final xp2 = math.min(w - 1, x + 2);
-        final sum = src[row + xm2] +
-            4 * src[row + xm1] +
-            6 * src[row + x] +
-            4 * src[row + xp1] +
-            src[row + xp2];
-        tmp[row + x] = (sum + 8) >> 4;
+    if (w < 5) {
+      for (var y = 0; y < h; y++) {
+        final row = y * w;
+        for (var x = 0; x < w; x++) {
+          final xm2 = math.max(0, x - 2);
+          final xm1 = math.max(0, x - 1);
+          final xp1 = math.min(w - 1, x + 1);
+          final xp2 = math.min(w - 1, x + 2);
+          final sum = src[row + xm2] +
+              (src[row + xm1] << 2) +
+              src[row + x] * 6 +
+              (src[row + xp1] << 2) +
+              src[row + xp2];
+          tmp[row + x] = (sum + 8) >> 4;
+        }
+      }
+    } else {
+      final last = w - 1;
+      for (var y = 0; y < h; y++) {
+        final row = y * w;
+        tmp[row] = (src[row] +
+                (src[row] << 2) +
+                src[row] * 6 +
+                (src[row + 1] << 2) +
+                src[row + 2] +
+                8) >>
+            4;
+        tmp[row + 1] = (src[row] +
+                (src[row] << 2) +
+                src[row + 1] * 6 +
+                (src[row + 2] << 2) +
+                src[row + 3] +
+                8) >>
+            4;
+        final end = row + w - 2;
+        for (var idx = row + 2; idx < end; idx++) {
+          tmp[idx] = (src[idx - 2] +
+                  (src[idx - 1] << 2) +
+                  src[idx] * 6 +
+                  (src[idx + 1] << 2) +
+                  src[idx + 2] +
+                  8) >>
+              4;
+        }
+        tmp[row + w - 2] = (src[row + w - 4] +
+                (src[row + w - 3] << 2) +
+                src[row + w - 2] * 6 +
+                (src[row + last] << 2) +
+                src[row + last] +
+                8) >>
+            4;
+        tmp[row + last] = (src[row + w - 3] +
+                (src[row + w - 2] << 2) +
+                src[row + last] * 6 +
+                (src[row + last] << 2) +
+                src[row + last] +
+                8) >>
+            4;
       }
     }
 
     for (var y = 0; y < h; y++) {
-      final ym2 = math.max(0, y - 2) * w;
-      final ym1 = math.max(0, y - 1) * w;
+      final ym2 = (y > 1 ? y - 2 : 0) * w;
+      final ym1 = (y > 0 ? y - 1 : 0) * w;
       final y0 = y * w;
-      final yp1 = math.min(h - 1, y + 1) * w;
-      final yp2 = math.min(h - 1, y + 2) * w;
+      final yp1 = (y + 1 < h ? y + 1 : h - 1) * w;
+      final yp2 = (y + 2 < h ? y + 2 : h - 1) * w;
       for (var x = 0; x < w; x++) {
         final sum = tmp[ym2 + x] +
-            4 * tmp[ym1 + x] +
-            6 * tmp[y0 + x] +
-            4 * tmp[yp1 + x] +
+            (tmp[ym1 + x] << 2) +
+            tmp[y0 + x] * 6 +
+            (tmp[yp1 + x] << 2) +
             tmp[yp2 + x];
         dst[y0 + x] = (sum + 8) >> 4;
       }

@@ -64,10 +64,15 @@ class LiveScannerIsolate {
   ReceivePort? _receivePort;
   StreamSubscription<Object?>? _subscription;
   Completer<FrameDetectionResult>? _pendingCompleter;
+  final Set<Completer<ScannedDocument>> _pendingScanCompleters =
+      <Completer<ScannedDocument>>{};
   bool _disposed = false;
 
   /// Whether a frame is currently being processed by the background isolate.
   bool get isBusy => _pendingCompleter != null;
+
+  /// Whether the background isolate is initialized and active.
+  bool get isRunning => !_disposed && _workerSendPort != null;
 
   /// Spawns and initializes the background worker isolate.
   Future<void> start() async {
@@ -153,11 +158,58 @@ class LiveScannerIsolate {
     if (pending != null && !pending.isCompleted) {
       pending.complete(const FrameDetectionResult.empty());
     }
+    for (final scanCompleter in _pendingScanCompleters.toList()) {
+      if (!scanCompleter.isCompleted) {
+        scanCompleter.completeError(
+          StateError('LiveScannerIsolate disposed'),
+        );
+      }
+    }
+    _pendingScanCompleters.clear();
     await _subscription?.cancel();
     _receivePort?.close();
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
     _workerSendPort = null;
+  }
+
+  Future<ScannedDocument> _runScanBytes(
+    _ScanBytesWorkerParams params,
+  ) async {
+    if (!isRunning) {
+      throw StateError('LiveScannerIsolate is not running.');
+    }
+    final replyPort = ReceivePort();
+    final completer = Completer<ScannedDocument>();
+    _pendingScanCompleters.add(completer);
+    final sub = replyPort.listen((Object? message) {
+      if (completer.isCompleted) return;
+      if (message is _ScanBytesWorkerResponse) {
+        if (message.error != null) {
+          completer.completeError(
+            StateError(message.error!),
+            StackTrace.current,
+          );
+        } else if (message.result != null) {
+          completer.complete(message.result!);
+        }
+      }
+    });
+
+    _workerSendPort!.send(
+      _RunScanBytesRequest(
+        params: params,
+        replyPort: replyPort.sendPort,
+      ),
+    );
+
+    try {
+      return await completer.future;
+    } finally {
+      _pendingScanCompleters.remove(completer);
+      await sub.cancel();
+      replyPort.close();
+    }
   }
 
   static void _workerEntryPoint(SendPort mainSendPort) {
@@ -183,6 +235,15 @@ class LiveScannerIsolate {
           minSharpnessScore: message.minSharpnessScore,
         );
         mainSendPort.send(result);
+      } else if (message is _RunScanBytesRequest) {
+        try {
+          final res = DocumentImageProcessor._executeScanBytesWorker(
+            message.params,
+          );
+          message.replyPort.send(_ScanBytesWorkerResponse(result: res));
+        } catch (e) {
+          message.replyPort.send(_ScanBytesWorkerResponse(error: e.toString()));
+        }
       }
     });
   }
@@ -210,6 +271,56 @@ class _AnalyzeGrayRequest {
   final GrayscaleFrame frame;
   final DocumentType documentType;
   final double minSharpnessScore;
+}
+
+class _ScanBytesWorkerParams {
+  const _ScanBytesWorkerParams({
+    required this.rgbaBuffer,
+    required this.documentType,
+    required this.filter,
+    required this.autoCrop,
+    required this.overrideQuad,
+    required this.hintQuad,
+    required this.hintAspectRatio,
+    required this.trimBackgroundBorders,
+    required this.rotationQuarterTurns,
+    required this.maxOutputDimension,
+    required this.jpegQuality,
+    required this.sourceFilePath,
+  });
+
+  final RgbaBuffer rgbaBuffer;
+  final DocumentType documentType;
+  final ScanFilterType filter;
+  final bool autoCrop;
+  final NormalizedQuad? overrideQuad;
+  final NormalizedQuad? hintQuad;
+  final double? hintAspectRatio;
+  final bool trimBackgroundBorders;
+  final int rotationQuarterTurns;
+  final int maxOutputDimension;
+  final int jpegQuality;
+  final String? sourceFilePath;
+}
+
+class _RunScanBytesRequest {
+  const _RunScanBytesRequest({
+    required this.params,
+    required this.replyPort,
+  });
+
+  final _ScanBytesWorkerParams params;
+  final SendPort replyPort;
+}
+
+class _ScanBytesWorkerResponse {
+  const _ScanBytesWorkerResponse({
+    this.result,
+    this.error,
+  });
+
+  final ScannedDocument? result;
+  final String? error;
 }
 
 /// Isolate-backed high-resolution still image decoding, quad detection,
@@ -337,8 +448,9 @@ class DocumentImageProcessor {
   /// Complete end-to-end headless scan pipeline on [encodedBytes].
   ///
   /// Uses hardware-accelerated native decoding followed by a single background
-  /// isolate for detection, perspective warp, optional border trimming, filter
-  /// enhancement, and `yuv420` JPEG encoding.
+  /// isolate (reusing [workerIsolate] when provided and running to avoid
+  /// isolate spawn overhead) for detection, perspective warp, optional border
+  /// trimming, filter enhancement, and `yuv420` JPEG encoding.
   static Future<ScannedDocument> scanBytes(
     Uint8List encodedBytes, {
     DocumentType documentType = DocumentType.auto,
@@ -352,6 +464,7 @@ class DocumentImageProcessor {
     int maxOutputDimension = 2400,
     int jpegQuality = 92,
     String? sourceFilePath,
+    LiveScannerIsolate? workerIsolate,
   }) async {
     final decodeMax = (autoCrop || overrideQuad != null)
         ? math.max(maxOutputDimension + 200, 2200)
@@ -361,78 +474,112 @@ class DocumentImageProcessor {
       maxDimension: decodeMax,
     );
 
-    return Isolate.run(() {
-      final turns = ((rotationQuarterTurns % 4) + 4) % 4;
-      if (!autoCrop && overrideQuad == null) {
-        var buffer = rgbaBuffer;
-        if (turns != 0) {
-          buffer = PerspectiveTransformer.rotateQuarterTurns(buffer, turns);
-        }
-        final filtered = ImageFilters.apply(buffer, filter);
-        final jpeg = _encodeRgbaToJpeg(filtered, jpegQuality);
-        return ScannedDocument(
-          bytes: jpeg,
-          width: filtered.width,
-          height: filtered.height,
-          appliedQuad: NormalizedQuad.fullFrame,
-          appliedFilter: filter,
-          documentType: documentType,
-          rotationQuarterTurns: turns,
-          sourceFilePath: sourceFilePath,
-        );
+    final params = _ScanBytesWorkerParams(
+      rgbaBuffer: rgbaBuffer,
+      documentType: documentType,
+      filter: filter,
+      autoCrop: autoCrop,
+      overrideQuad: overrideQuad,
+      hintQuad: hintQuad,
+      hintAspectRatio: hintAspectRatio,
+      trimBackgroundBorders: trimBackgroundBorders,
+      rotationQuarterTurns: rotationQuarterTurns,
+      maxOutputDimension: maxOutputDimension,
+      jpegQuality: jpegQuality,
+      sourceFilePath: sourceFilePath,
+    );
+
+    if (workerIsolate != null && workerIsolate.isRunning) {
+      return workerIsolate._runScanBytes(params);
+    }
+    return Isolate.run(() => _executeScanBytesWorker(params));
+  }
+
+  static ScannedDocument _executeScanBytesWorker(
+    _ScanBytesWorkerParams params,
+  ) {
+    final rgbaBuffer = params.rgbaBuffer;
+    final documentType = params.documentType;
+    final filter = params.filter;
+    final autoCrop = params.autoCrop;
+    final overrideQuad = params.overrideQuad;
+    final hintQuad = params.hintQuad;
+    final hintAspectRatio = params.hintAspectRatio;
+    final trimBackgroundBorders = params.trimBackgroundBorders;
+    final maxOutputDimension = params.maxOutputDimension;
+    final jpegQuality = params.jpegQuality;
+    final sourceFilePath = params.sourceFilePath;
+
+    final turns = ((params.rotationQuarterTurns % 4) + 4) % 4;
+    if (!autoCrop && overrideQuad == null) {
+      var buffer = rgbaBuffer;
+      if (turns != 0) {
+        buffer = PerspectiveTransformer.rotateQuarterTurns(buffer, turns);
       }
-
-      final remappedHint =
-          (hintQuad != null && hintAspectRatio != null && rgbaBuffer.height > 0)
-              ? FrameConverter.remapQuadForAspectRatio(
-                  hintQuad,
-                  fromAspectRatio: hintAspectRatio,
-                  toAspectRatio: rgbaBuffer.width / rgbaBuffer.height,
-                )
-              : hintQuad;
-
-      final NormalizedQuad quad;
-      if (overrideQuad != null) {
-        quad = overrideQuad;
-      } else {
-        final detection = QuadDetector.detectFromRgba(
-          rgbaBuffer,
-          documentType: documentType,
-          hintQuad: remappedHint,
-          minSharpnessScore: 0.0,
-        );
-        quad =
-            detection.quad ?? remappedHint ?? NormalizedQuad.defaultInset(0.07);
-      }
-
-      var warped = PerspectiveTransformer.warp(
-        rgbaBuffer,
-        quad: quad,
-        documentType: documentType,
-        maxOutputDimension: maxOutputDimension,
-        rotationQuarterTurns: turns,
-      );
-      if (overrideQuad == null && trimBackgroundBorders) {
-        warped = PerspectiveTransformer.trimBackgroundBorders(
-          warped,
-          documentType: documentType,
-        );
-      }
-
-      final filtered = ImageFilters.apply(warped, filter);
+      final filtered = ImageFilters.apply(buffer, filter);
       final jpeg = _encodeRgbaToJpeg(filtered, jpegQuality);
-
       return ScannedDocument(
         bytes: jpeg,
-        width: warped.width,
-        height: warped.height,
-        appliedQuad: quad,
+        width: filtered.width,
+        height: filtered.height,
+        appliedQuad: NormalizedQuad.fullFrame,
         appliedFilter: filter,
         documentType: documentType,
         rotationQuarterTurns: turns,
         sourceFilePath: sourceFilePath,
       );
-    });
+    }
+
+    final remappedHint =
+        (hintQuad != null && hintAspectRatio != null && rgbaBuffer.height > 0)
+            ? FrameConverter.remapQuadForAspectRatio(
+                hintQuad,
+                fromAspectRatio: hintAspectRatio,
+                toAspectRatio: rgbaBuffer.width / rgbaBuffer.height,
+              )
+            : hintQuad;
+
+    final NormalizedQuad quad;
+    if (overrideQuad != null) {
+      quad = overrideQuad;
+    } else {
+      final detection = QuadDetector.detectFromRgba(
+        rgbaBuffer,
+        documentType: documentType,
+        hintQuad: remappedHint,
+        minSharpnessScore: 0.0,
+      );
+      quad =
+          detection.quad ?? remappedHint ?? NormalizedQuad.defaultInset(0.07);
+    }
+
+    var warped = PerspectiveTransformer.warp(
+      rgbaBuffer,
+      quad: quad,
+      documentType: documentType,
+      maxOutputDimension: maxOutputDimension,
+      rotationQuarterTurns: turns,
+    );
+    if (overrideQuad == null && trimBackgroundBorders) {
+      warped = PerspectiveTransformer.trimBackgroundBorders(
+        warped,
+        documentType: documentType,
+      );
+    }
+
+    final filtered = ImageFilters.apply(warped, filter);
+    final jpeg = _encodeRgbaToJpeg(filtered, jpegQuality);
+
+    return ScannedDocument(
+      bytes: jpeg,
+      width: warped.width,
+      height: warped.height,
+      appliedQuad: quad,
+      appliedFilter: filter,
+      documentType: documentType,
+      rotationQuarterTurns: turns,
+      sourceFilePath: sourceFilePath,
+    );
   }
 
   static Uint8List _encodeRgbaToJpeg(RgbaBuffer buffer, int quality) {

@@ -1,3 +1,11 @@
+## 0.1.2
+
+* **Post-Capture Speed & Latency Optimizations**:
+  * Added a `hintQuad` fast-path in `QuadDetector.detectFromRgba` with zero-copy pixel sampling in `QuadDetector.refineQuad`, snapping directly onto locked live corners and falling back to full 5-mask RGB+Canny detection only when misaligned.
+  * Optimized `ImageFilters` (`Auto Enhance`, `Magic Color`, `Grayscale`) and `EdgeDetector.gaussianBlur5x5` by eliminating per-pixel `clamp` overhead, precomputing tile interpolation coordinates, short-circuiting zero-weight branches, and fusing unsharp-mask sharpening into the final output pass.
+  * Added warm worker-isolate reuse (`LiveScannerIsolate.isRunning`, `SmartDocScannerController.workerIsolate`, and optional `workerIsolate` parameter on `DocumentImageProcessor.scanBytes`) to eliminate isolate spawn overhead during headless post-capture processing.
+  * Skipped redundant `pausePreview()` camera session teardown during headless capture (`!config.requiresEditorScreen`) and hardened `SmartDocScannerController.dispose()` to stop active image streaming before disposing the camera controller.
+
 ## 0.1.1
 
 * **Faster Capture & Processing Pipeline**:
